@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Widgets
+GenericName=Widget Gallery
+Comment=Browse desktop widgets and drag them onto the wallpaper
+Exec=widget-gallery
+Icon=widget-gallery
+Terminal=false
+StartupNotify=true
+StartupWMClass=widget-gallery
+Categories=Utility;DesktopSettings;
+Keywords=widget;widgets;gallery;desktop;clock;weather;calendar;battery;

@@ -8,10 +8,10 @@
 // free is what keeps the status bar (Control Centre) and the home indicator
 // (back to the grid) tappable while an app is up.
 //
-// The layout is the real iPhone one: a 52px status bar with the clock on the
-// left and the date on the right, a grid of squircle app icons with labels, a
-// heavily translucent glass dock, and the iPhone X home indicator along the
-// bottom edge.
+// The layout is the real iPadOS one: a 24pt status bar with the clock on the
+// left and the date on the right, a 6x5 landscape / 5x6 portrait grid of 76pt
+// squircle icons with 11pt labels, a heavily translucent glass dock, and the
+// 134x5pt home indicator along the bottom edge.
 //
 // A long press puts the home screen into rearrangement mode: the icons jiggle
 // and can be dragged from cell to cell. The wallpaper widgets are desktop only
@@ -31,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include "i18n.h"
 #include "theme.h"
 
 namespace wm {
@@ -194,6 +195,75 @@ void Manager::saveTabletLayout() {
     saveTabletLayoutFile(layout);
 }
 
+namespace {
+
+bool isTabletExplorer(const TabletEntry& e) {
+    return e.wmClass == "explorer" || e.exec.rfind("explorer", 0) == 0 ||
+           e.name == "File Explorer";
+}
+
+}  // namespace
+
+// Mayo Explorer is part of the tablet dock rather than an app the user can take
+// out of it: it is kept in the row (first when missing) and never duplicated on
+// the home grid.
+void Manager::ensureTabletExplorer() {
+    // The common case is already correct: one Explorer in the row, none on the
+    // grid. Bail out before building the entry and rewriting both vectors.
+    bool inDock = false, duplicate = false, onGrid = false;
+    for (const TabletEntry& e : tabletDock) {
+        if (!isTabletExplorer(e)) continue;
+        if (inDock) duplicate = true;
+        inDock = true;
+    }
+    for (const TabletItem& item : tabletHome)
+        if (!item.isFolder && isTabletExplorer(item.app)) onGrid = true;
+    if (inDock && !duplicate && !onGrid && tabletDock.size() <= size_t(metrics::kTabletDockMax))
+        return;
+
+    TabletEntry explorer;
+    for (const AppEntry& a : apps) {
+        if (a.wmClass == "explorer" || a.exec.rfind("explorer", 0) == 0 ||
+            a.name == "File Explorer") {
+            explorer.name = a.name;
+            explorer.icon = a.icon;
+            explorer.wmClass = a.wmClass;
+            explorer.exec = a.exec;
+            break;
+        }
+    }
+    if (explorer.exec.empty()) {
+        explorer.name = "File Explorer";
+        explorer.icon = "explorer";
+        explorer.wmClass = "explorer";
+        explorer.exec = "explorer";
+    }
+
+    tabletHome.erase(
+        std::remove_if(tabletHome.begin(), tabletHome.end(),
+                       [](const TabletItem& item) {
+                           return !item.isFolder && isTabletExplorer(item.app);
+                       }),
+        tabletHome.end());
+
+    int at = -1;
+    for (size_t i = tabletDock.size(); i-- > 0;) {
+        if (!isTabletExplorer(tabletDock[i])) continue;
+        if (at >= 0) tabletDock.erase(tabletDock.begin() + static_cast<ptrdiff_t>(i));
+        else at = int(i);
+    }
+    if (at < 0) {
+        tabletDock.insert(tabletDock.begin(), explorer);
+    } else if (at >= metrics::kTabletDockMax) {
+        // The row is full and Explorer sits past the edge: bring it back in.
+        const TabletEntry keep = tabletDock[size_t(at)];
+        tabletDock.erase(tabletDock.begin() + at);
+        tabletDock.insert(tabletDock.begin(), keep);
+    }
+    if (tabletDock.size() > size_t(metrics::kTabletDockMax))
+        tabletDock.resize(size_t(metrics::kTabletDockMax));
+}
+
 void Manager::buildTabletEntries() {
     tabletHome.clear();
     tabletDock.clear();
@@ -213,6 +283,7 @@ void Manager::buildTabletEntries() {
     // the home screen is actually rearranged, a newly installed launcher still
     // shows up on the next run.
     if (loadTabletLayout()) {
+        ensureTabletExplorer();
         tabletEntriesBuilt = true;
         return;
     }
@@ -244,6 +315,7 @@ void Manager::buildTabletEntries() {
         item.app = found[i];
         tabletHome.push_back(std::move(item));
     }
+    ensureTabletExplorer();
     tabletEntriesBuilt = true;
 }
 
@@ -253,6 +325,9 @@ void Manager::buildTabletEntries() {
 
 void Manager::layoutTabletHome() {
     if (!tabletEntriesBuilt) buildTabletEntries();
+    // Re-asserted on every layout: a drag out of the dock, a picker edit or an
+    // old saved layout can never leave Explorer off the row.
+    ensureTabletExplorer();
     // Every cell carries a stable id so the reflow springs can follow an icon
     // through a reorder; a freshly built or spliced item has none yet.
     for (TabletItem& item : tabletHome)
@@ -270,19 +345,22 @@ void Manager::layoutTabletHome() {
     // would grow the pill. The row here is the physics' raw material: the base
     // slot each icon rests in, which the per-frame spring step deflects, magnifies
     // and bounces into the live tabletDockRects that everything reads.
-    const int di = std::clamp(std::min(screenW, screenH) / 11, 48, metrics::kTabletDockIcon);
+    const int di = std::clamp(std::min(screenW, screenH) * 2 / 19, 64,
+                              metrics::kTabletDockIcon + 10);
     tabletDockIconSize = di;
     tabletDockRemoveRects.clear();
     const size_t slots = tabletDock.size();
     if (slots > 0) {
-        const int gap = std::max(14, di / 2);
-        const int padX = std::max(16, di / 3);
-        const int padY = std::max(12, di / 4);
+        // iPad dock: 76pt squircles, an even 24pt gutter, 12pt of glass above and
+        // below, and the whole pill 12pt above the home indicator.
+        const int gap = std::max(12, di / 5);
+        const int padX = std::max(16, di / 4);
+        const int padY = std::max(10, di / 6);
         const int contentW = int(slots) * di + (int(slots) - 1) * gap;
         const int dockW = std::min(screenW - 32, contentW + 2 * padX);
         const int dockH = di + 2 * padY;
         const int dockX = (screenW - dockW) / 2;
-        const int dockY = screenH - 30 - dockH;
+        const int dockY = screenH - 24 - dockH;
         tabletDockRect = Rect{dockX, dockY, dockW, dockH};
         const int badge = std::max(20, di / 3);
         int x = dockX + (dockW - contentW) / 2;
@@ -309,15 +387,17 @@ void Manager::layoutTabletHome() {
     }
 
     // --- home grid: squircle + label cells, top aligned, as many pages of them
-    // as the apps need --------------------------------------------------
+    // as the apps need. iPadOS fixes the column count (6 landscape, 5 portrait)
+    // and spreads the cells across the 20pt margins.
     const int icon = metrics::homeIconEdge(screenW, screenH);
     tabletIconSize = icon;
-    const int cellW = icon + icon / 2 + 24;
-    const int cellH = icon + 34;
-    const int marginX = std::max(18, screenW / 18);
-    const int cols = std::max(3, (screenW - 2 * marginX) / cellW);
-    const int topBase = tabletStatusRect.bottom() + 24;
-    const int gridBottom = tabletDockRect.empty() ? screenH - 46 : tabletDockRect.y - 18;
+    const int cols = (screenW >= screenH) ? metrics::kTabletGridColsLandscape
+                                          : metrics::kTabletGridColsPortrait;
+    const int marginX = metrics::kTabletMargin;
+    const int cellW = std::max(1, (screenW - 2 * marginX) / cols);
+    const int cellH = icon + metrics::kTabletLabelBand;
+    const int topBase = tabletStatusRect.bottom() + 16;
+    const int gridBottom = tabletDockRect.empty() ? screenH - 40 : tabletDockRect.y - 12;
     const int dotsH = metrics::kTabletPageDotsH;
 
     // A widget takes the top of the page it lives on, and only that page. The
@@ -392,7 +472,7 @@ void Manager::layoutTabletHome() {
     // The page dots, centred in the strip between the grid and the dock.
     tabletPageDots.clear();
     if (tabletHomePageCount > 1) {
-        const int d = 8, gap = 14;
+        const int d = 7, gap = 11;
         const int totalW = tabletHomePageCount * gap - (gap - d);
         const int dx0 = (screenW - totalW) / 2;
         const int dy = gridBottom - dotsH + (dotsH - d) / 2;
@@ -551,6 +631,14 @@ void Manager::openTabletFolder(int index) {
     tabletFolderPage = 0;
     tabletFolderAnim = 0.0;
     tabletHover = -1;
+    // The sheet is a zoom of the folder tile the finger just tapped: remember
+    // where that squircle is so the open and close can morph from it.
+    tabletFolderFrom = Rect{};
+    if (size_t(index) < tabletHomeRects.size()) {
+        const Rect cell = tabletHomeRects[size_t(index)];
+        const int icon = std::max(metrics::kTabletIconMin, tabletIconSize);
+        tabletFolderFrom = Rect{cell.x + (cell.w - icon) / 2, cell.y, icon, icon};
+    }
     layoutTabletFolder();
     dirty = true;
 }
@@ -569,7 +657,7 @@ void Manager::closeTabletFolder() {
 // database to consult here, so this is the longest word its apps have in common,
 // falling back to "Folder" when they share nothing at all.
 std::string Manager::suggestFolderName(const std::vector<TabletEntry>& apps) {
-    if (apps.empty()) return "Folder";
+    if (apps.empty()) return i18n::tr("Folder");
     // Only a word every app carries can describe the group, so the first word is
     // tried alone and then with one more word appended.
     for (size_t words = 1; words <= 2; ++words) {
@@ -630,7 +718,7 @@ std::string Manager::suggestFolderName(const std::vector<TabletEntry>& apps) {
             return out;
         }
     }
-    return "Folder";
+    return i18n::tr("Folder");
 }
 
 // ---------------------------------------------------------------------------
@@ -642,8 +730,8 @@ std::string Manager::suggestFolderName(const std::vector<TabletEntry>& apps) {
 // screen gets a shorter dock rather than an overflowing one.
 int Manager::tabletDockCapacity() const {
     const int di = tabletDockIconSize > 0 ? tabletDockIconSize : metrics::kTabletDockIcon;
-    const int gap = std::max(14, di / 2);
-    const int padX = std::max(16, di / 3);
+    const int gap = std::max(12, di / 5);
+    const int padX = std::max(16, di / 4);
     // The same 32px of screen margin the dock pill is laid out inside.
     const int room = screenW - 32 - 2 * padX;
     const int cols = (room + gap) / (di + gap);
@@ -781,6 +869,7 @@ void Manager::addTabletDockApps() {
 void Manager::removeTabletDockApp(int index) {
     if (index < 0 || index >= int(tabletDock.size())) return;
     const TabletEntry gone = tabletDock[size_t(index)];
+    if (isTabletExplorer(gone)) return;  // pinned
     tabletDock.erase(tabletDock.begin() + index);
 
     bool onGrid = false;
@@ -835,16 +924,16 @@ void Manager::tabletMenuItems(std::vector<std::string>& labels, std::vector<char
         acts.push_back(int(act));
         danger.push_back(harmful ? 1 : 0);
     };
-    add("Open", kMenuOpen, false);
+    add(i18n::tr("Open"), kMenuOpen, false);
     if (tabletMenuDock >= 0) {
         // Not marked harmful: the app goes back to the grid, it is not thrown away.
-        add("Remove from Dock", kMenuRemoveDock, false);
+        add(i18n::tr("Remove from Dock"), kMenuRemoveDock, false);
     } else if (int(tabletDock.size()) < tabletDockCapacity()) {
-        add("Add to Dock", kMenuAddDock, false);
+        add(i18n::tr("Add to Dock"), kMenuAddDock, false);
     }
     // The app is still installed after this. It is only the icon that goes, which is
     // why it is the one row worded as a loss and coloured apart from the rest.
-    add("Remove from Home Screen", kMenuRemoveHome, true);
+    add(i18n::tr("Remove from Home Screen"), kMenuRemoveHome, true);
 }
 
 void Manager::openTabletMenu(int dockIndex, int homeIndex) {
@@ -1036,17 +1125,18 @@ void Manager::drawTabletDockPickerView() {
     comp.drawAcrylic(panel, radius, theme::kTabletFolderSheet, 0.96f,
                      theme::kTabletPanelBorder, a);
 
-    drawTextAt("Add to Dock", 18, Weight::Medium, alpha(theme::kTabletLabel, a), panel.x + 20,
+    drawTextAt(i18n::tr("Add to Dock"), 18, Weight::Medium, alpha(theme::kTabletLabel, a),
+               panel.x + 20,
                panel.y + 16);
     const int room = tabletDockCapacity() - int(tabletDock.size());
     if (tabletDockPickerApps.empty()) {
-        drawTextAt("No other apps found", 13, Weight::Regular,
+        drawTextAt(i18n::tr("No other apps found"), 13, Weight::Regular,
                    alpha(theme::kTabletStatusSub, a), panel.x + 20, panel.y + 40);
     }
     if (room <= 0) {
         // Nothing can be added until something comes out, so say so rather than
         // letting every tick quietly do nothing.
-        drawTextAt("Dock is full", 13, Weight::Regular, alpha(theme::kTabletStatusSub, a),
+        drawTextAt(i18n::tr("Dock is full"), 13, Weight::Regular, alpha(theme::kTabletStatusSub, a),
                    panel.x + 20, panel.y + 40);
     }
 
@@ -1103,7 +1193,7 @@ void Manager::drawTabletDockPickerView() {
     comp.drawRect(done, float(done.h) * 0.5f,
                   live ? theme::kTabletAccent : theme::kTabletBadgeTile,
                   live ? a : a * 0.8f);
-    drawTextCentered("Done", 15, Weight::Medium,
+    drawTextCentered(i18n::tr("Done"), 15, Weight::Medium,
                      alpha(live ? theme::kTabletBadgeGlyph : theme::kTabletStatusSub, a), done);
 }
 
@@ -1119,13 +1209,13 @@ void Manager::drawTabletDockPickerView() {
 namespace {
 const char* widgetKindName(WidgetKind k) {
     switch (k) {
-        case WidgetKind::Clock: return "Clock";
-        case WidgetKind::Battery: return "Battery";
-        case WidgetKind::Calendar: return "Calendar";
-        case WidgetKind::Weather: return "Weather";
-        case WidgetKind::DigitalClock: return "Digital clock";
+        case WidgetKind::Clock: return i18n::tr("Clock");
+        case WidgetKind::Battery: return i18n::tr("Battery");
+        case WidgetKind::Calendar: return i18n::tr("Calendar");
+        case WidgetKind::Weather: return i18n::tr("Weather");
+        case WidgetKind::DigitalClock: return i18n::tr("Digital clock");
     }
-    return "Widget";
+    return i18n::tr("Widget");
 }
 const WidgetKind kWidgetKinds[] = {WidgetKind::Clock, WidgetKind::Battery,
                                    WidgetKind::Calendar, WidgetKind::Weather,
@@ -1242,7 +1332,8 @@ void Manager::drawTabletWidgetPickerView() {
     const float radius = float(std::min(panel.w, panel.h)) * 0.10f;
     comp.drawAcrylic(panel, radius, theme::kTabletFolderSheet, 0.96f,
                      theme::kTabletPanelBorder, a);
-    drawTextAt("Widgets", 18, Weight::Medium, alpha(theme::kTabletLabel, a), panel.x + 20,
+    drawTextAt(i18n::tr("Widgets"), 18, Weight::Medium, alpha(theme::kTabletLabel, a),
+               panel.x + 20,
                panel.y + 16);
 
     for (int i = 0; i < kWidgetKindCount && i < int(tabletWidgetPickerRows.size()); ++i) {
@@ -1272,7 +1363,8 @@ void Manager::drawTabletWidgetPickerView() {
     if (tabletWidgetPickerHover == -2)
         comp.drawRect(done.inflated(2), float(done.h) * 0.5f, theme::kTabletIconHover, a);
     comp.drawRect(done, float(done.h) * 0.5f, theme::kTabletAccent, a);
-    drawTextCentered("Done", 15, Weight::Medium, alpha(theme::kTabletBadgeGlyph, a), done);
+    drawTextCentered(i18n::tr("Done"), 15, Weight::Medium, alpha(theme::kTabletBadgeGlyph, a),
+                     done);
 }
 
 // One page of the grid, slid sideways by dx. Icons carry their absolute index
@@ -1320,8 +1412,26 @@ void Manager::drawTabletGridPage(int page, int dx, float a, double wiggle) {
         const std::string label = item.isFolder ? item.folder.name : item.app.name;
         if (item.isFolder) {
             // The folder's own squircle, with up to nine of its apps as mini icons
-            // inside it, exactly the way iOS draws one.
-            comp.drawRect(box, radius, theme::kTabletFolderBack, a);
+            // inside it, exactly the way iOS draws one. The squircle is glass when
+            // the shell's Liquid glass setting is on.
+            if (liquidGlass) {
+                LiquidGlassParams gp;
+                gp.blurAmount = glass.blur;
+                gp.refraction = glass.refraction;
+                gp.chromAberration = glass.chromAberration;
+                gp.edgeHighlight = glass.edgeHighlight;
+                gp.specular = glass.specular;
+                gp.fresnel = glass.fresnel;
+                gp.zRadius = glass.zRadius;
+                gp.saturation = glass.saturation;
+                gp.brightness = glass.brightness;
+                gp.cornerRadius = radius;
+                gp.opacity = a;
+                gp.shadowOpacity = glass.shadowOpacity * 0.5f;
+                comp.drawLiquidGlass(box, gp);
+            } else {
+                comp.drawRect(box, radius, theme::kTabletFolderBack, a);
+            }
             const int pad = std::max(4, icon / 10);
             const int inner = icon - 2 * pad;
             const int gap = std::max(2, inner / 16);
@@ -1346,7 +1456,8 @@ void Manager::drawTabletGridPage(int page, int dx, float a, double wiggle) {
         // of them is running; a lifted icon keeps its dot underneath itself.
         if (!item.isFolder && !lifting && tabletEntryRunning(item.app))
             drawTabletRunDot(box, jig, a);
-        const TextTex t = text.get(tabletFit(text, label, 12, cell.w - 8), 12, Weight::Regular);
+        const TextTex t = text.get(tabletFit(text, label, metrics::kTabletAppLabelPx, cell.w - 8),
+                                   metrics::kTabletAppLabelPx, Weight::Regular);
         if (!t.tex) continue;
         const int lx = cell.x + (cell.w - t.w) / 2 + jig;
         const int ly = box.bottom() + 6;
@@ -1405,10 +1516,29 @@ void Manager::drawTabletHome() {
     // grid into it or lifted back out again.
     if (!tabletDockRect.empty()) {
         const float dr = float(std::min(tabletDockRect.h, 44)) * 0.62f;
-        comp.drawAcrylic(tabletDockRect, dr, theme::kTabletDockGlass, 0.55f,
-                         tabletDragOverDock ? theme::kTabletDockHover
-                                            : theme::kTabletDockBorder,
-                         a);
+        if (liquidGlass) {
+            LiquidGlassParams gp;
+            gp.blurAmount = glass.blur;
+            gp.refraction = glass.refraction;
+            gp.chromAberration = glass.chromAberration;
+            gp.edgeHighlight = glass.edgeHighlight;
+            gp.specular = glass.specular;
+            gp.fresnel = glass.fresnel;
+            gp.zRadius = glass.zRadius;
+            gp.saturation = glass.saturation;
+            gp.brightness = glass.brightness;
+            gp.cornerRadius = dr;
+            gp.opacity = a;
+            gp.shadowOpacity = glass.shadowOpacity * 0.5f;
+            comp.drawLiquidGlass(tabletDockRect, gp);
+            if (tabletDragOverDock)
+                comp.drawRect(tabletDockRect, dr, theme::kTabletDockHover, a);
+        } else {
+            comp.drawAcrylic(tabletDockRect, dr, theme::kTabletDockGlass, 0.55f,
+                             tabletDragOverDock ? theme::kTabletDockHover
+                                                : theme::kTabletDockBorder,
+                             a);
+        }
         const int dockIcon = tabletDockIconSize;
         const float dockRadius = float(dockIcon) * metrics::kTabletIconRadius;
         for (size_t i = 0; i < tabletDockRects.size() && i < tabletDock.size(); ++i) {
@@ -1505,22 +1635,59 @@ void Manager::drawTabletFolderView() {
     if (index < 0 || tabletFolderAnim <= 0.001) return;
     if (index >= int(tabletHome.size())) return;
     const TabletFolder& f = tabletHome[size_t(index)].folder;
-    const float a = float(clamp01(easeOutCubic(tabletFolderAnim)));
+    const double e = easeOutCubic(clamp01(tabletFolderAnim));
+    const float a = float(clamp01(e));
     comp.drawRect(Rect{0, 0, screenW, screenH}, 0.f, theme::kTabletSplash, 0.55f * a);
 
-    const Rect panel = tabletFolderPanel;
-    if (panel.empty()) return;
-    comp.drawAcrylic(panel, 34.f, theme::kTabletFolderSheet, 0.90f, theme::kShellBorder, a);
+    const Rect finalPanel = tabletFolderPanel;
+    if (finalPanel.empty()) return;
+    // iOS/One UI fold-out: the sheet is the tapped squircle growing into the
+    // panel, so both its rect and its corner radius are interpolated while it
+    // opens, and the same path runs backwards on close.
+    const Rect from = tabletFolderFrom.empty() ? finalPanel : tabletFolderFrom;
+    const Rect panel = lerpRect(from, finalPanel, e);
+    const float r0 = float(from.w) * metrics::kTabletIconRadius;
+    const float panelRadius = r0 + (34.f - r0) * float(e);
+    if (liquidGlass) {
+        LiquidGlassParams gp;
+        gp.blurAmount = glass.blur;
+        gp.refraction = glass.refraction;
+        gp.chromAberration = glass.chromAberration;
+        gp.edgeHighlight = glass.edgeHighlight;
+        gp.specular = glass.specular;
+        gp.fresnel = glass.fresnel;
+        gp.zRadius = glass.zRadius;
+        gp.saturation = glass.saturation;
+        gp.brightness = glass.brightness;
+        gp.cornerRadius = panelRadius;
+        gp.opacity = a;
+        gp.shadowOpacity = glass.shadowOpacity * float(e);
+        comp.drawLiquidGlass(panel, gp);
+    } else {
+        comp.drawAcrylic(panel, panelRadius, theme::kTabletFolderSheet, 0.90f,
+                         theme::kShellBorder, a);
+    }
 
     // The name, doubling as the page label once a folder has more than one page.
     const std::string title =
-        f.name.empty() ? std::string("Folder") : f.name;
-    drawTextCentered(title, 19, Weight::Bold, alpha(theme::kText, a),
+        f.name.empty() ? std::string(i18n::tr("Folder")) : f.name;
+    const float titleA = a * float(clamp01((e - 0.35) / 0.65));
+    drawTextCentered(title, 19, Weight::Bold, alpha(theme::kText, titleA),
                      Rect{panel.x, panel.y + 20, panel.w, 30});
 
+    // The folder's apps fly from their 3x3 positions inside the closed squircle
+    // to their slots in the sheet, which is what makes the zoom read as a folder
+    // opening rather than a sheet fading in.
     const float miniR = float(metrics::kTabletIconRadius);
+    const int fromIcon = std::max(1, from.w);
+    const int srcPad = std::max(4, fromIcon / 10);
+    const int srcInner = std::max(1, fromIcon - 2 * srcPad);
+    const int srcGap = std::max(2, srcInner / 16);
+    const int srcCell = std::max(1, (srcInner - 2 * srcGap) / 3);
     for (size_t i = 0; i < tabletFolderRects.size() && i < f.apps.size(); ++i) {
-        Rect box = tabletFolderRects[i];
+        const Rect src{from.x + srcPad + int(i % 3) * (srcCell + srcGap),
+                       from.y + srcPad + int(i / 3) * (srcCell + srcGap), srcCell, srcCell};
+        Rect box = lerpRect(src, tabletFolderRects[i], e);
         const bool dragging = tabletDragFromFolder && int(i) == tabletDragInside;
         if (dragging) box = tabletDragRect;
         const TabletEntry& app = f.apps[i];
@@ -1531,7 +1698,7 @@ void Manager::drawTabletFolderView() {
     }
 
     // Page dots, when the folder holds more than the nine one page shows.
-    if (tabletFolderPageCount > 1) {
+    if (tabletFolderPageCount > 1 && e > 0.9) {
         const int dot = 6, gap = 14;
         const int totalW = tabletFolderPageCount * gap - (gap - dot);
         int dx = panel.x + (panel.w - totalW) / 2;
@@ -1568,8 +1735,36 @@ void Manager::drawTabletRename() {
                           alpha(theme::kText, a), 1.0f);
         }
     }
-    drawTextCentered("Return to save, Escape to cancel", 12, Weight::Regular,
+    drawTextCentered(i18n::tr("Return to save, Escape to cancel"), 12, Weight::Regular,
                      alpha(theme::kTextMuted, a), Rect{0, field.bottom() + 18, screenW, 20});
+}
+
+// True when a settled tablet app covers the home screen completely: the icons,
+// widgets and dock below it are invisible, so the frame can skip painting them.
+bool Manager::tabletHomeHiddenByApp() const {
+    if (tabletSwitcher || tabletDrawer || tabletEdit || tabletDockPickerOpen || tabletMenu)
+        return false;
+    bool any = false;
+    for (const auto& cp : clients) {
+        const Client* c = cp.get();
+        if (!c->tabletApp || !c->alive || !c->mapped || c->minimized || c->closing) continue;
+        any = true;
+        if (c->appear < 1.0 || c->vanish > 0.0 || c->minFade > 0.0) return false;
+        const Rect f = c->drawFrame;
+        if (f.x > 0 || f.y > metrics::kTabletStatusH || f.w < screenW ||
+            f.h < screenH - metrics::kTabletHomeBarZone - 1)
+            return false;
+    }
+    return any;
+}
+
+bool Manager::tabletAppOnScreen() const {
+    for (const auto& cp : clients) {
+        const Client* c = cp.get();
+        if (!c->tabletApp || !c->alive || !c->mapped || c->minimized || c->closing) continue;
+        return true;
+    }
+    return false;
 }
 
 void Manager::drawTabletChrome() {
@@ -1584,11 +1779,47 @@ void Manager::drawTabletChrome() {
     strftime(hhmm, sizeof hhmm, "%H:%M", &lt);
     strftime(dateStr, sizeof dateStr, "%a %d %b", &lt);
 
-    const int sideX = std::max(24, screenW / 16);
+    const int sideX = std::max(metrics::kTabletMargin, screenW / 64);
     const int ty = tabletStatusRect.y + (tabletStatusRect.h - 20) / 2;
     drawTextAt(hhmm, 16, Weight::Bold, alpha(theme::kTabletStatusText, a), sideX, ty);
     drawTextRight(dateStr, 13, Weight::Regular, alpha(theme::kTabletStatusSub, a),
                   screenW - sideX, ty + 2);
+
+    // A tablet app gets a navigation bar: Back and Recents either side of the
+    // home indicator, on the same glass as the rest of the shell.
+    if (!tabletSwitcher && !tabletDrawer && tabletAppOnScreen()) {
+        const Rect nav{0, screenH - metrics::kTabletHomeBarZone, screenW,
+                       metrics::kTabletHomeBarZone};
+        if (liquidGlass) {
+            LiquidGlassParams gp;
+            gp.blurAmount = glass.blur;
+            gp.refraction = glass.refraction;
+            gp.chromAberration = glass.chromAberration;
+            gp.edgeHighlight = glass.edgeHighlight;
+            gp.specular = glass.specular;
+            gp.fresnel = glass.fresnel;
+            gp.zRadius = glass.zRadius;
+            gp.saturation = glass.saturation;
+            gp.brightness = glass.brightness;
+            gp.cornerRadius = 0.f;
+            gp.opacity = a;
+            gp.shadowOpacity = 0.f;
+            comp.drawLiquidGlass(nav, gp);
+        } else {
+            comp.drawAcrylic(nav, 0.f, theme::kTabletDockGlass, 0.75f,
+                             theme::kTabletDockBorder, a);
+        }
+        const int d = 18;
+        const int cy = nav.y + (nav.h - metrics::kTabletHomeBarH) / 2 - 6;
+        const auto glyph = [&](const char* name, int cx) {
+            const Rect box{cx - d / 2, cy - d / 2, d, d};
+            if (drawAppIcon(box, name, name, 0.f, a, IconTheme::Shell)) return;
+            comp.drawRect(Rect{cx - d / 3, cy - d / 3, d * 2 / 3, d * 2 / 3}, 4.f,
+                          alpha(theme::kTabletHomeBar, a));
+        };
+        glyph("lucide-chevron-left", screenW / 6);
+        glyph("lucide-square-stack", screenW * 5 / 6);
+    }
 
     // The home indicator. While a swipe from the bottom edge is running it rides
     // the finger and stretches, which is how the iPhone X bar behaves as it
@@ -1628,9 +1859,10 @@ void Manager::drawTabletSplash() {
         drawAppTile(box, modeSwitchTarget ? "T" : "D", radius, theme::kAccentDeep, false);
     }
 
-    const std::string title = modeSwitchTarget ? "Tablet Mode" : "Desktop Mode";
-    const std::string sub = modeSwitchTarget ? "Touch-friendly home screen"
-                                             : "Back to the desktop";
+    const std::string title =
+        i18n::tr(modeSwitchTarget ? "Tablet Mode" : "Desktop Mode");
+    const std::string sub = i18n::tr(modeSwitchTarget ? "Touch-friendly home screen"
+                                                      : "Back to the desktop");
     drawTextCentered(title, 22, Weight::Bold, alpha(theme::kTabletSplashLabel, a),
                      Rect{0, box.bottom() + 34, screenW, 32});
     drawTextCentered(sub, 13, Weight::Regular, alpha(theme::kTabletSplashSub, a),
@@ -1804,20 +2036,14 @@ void Manager::tabletGoHome() {
 
 void Manager::openTabletEntry(const TabletEntry& e) {
     if (e.exec == kSettingsExec) {
-        openSettings();
+        launchShellApp(kSettingsExec);
         return;
     }
     if (!e.exec.empty()) {
         noteRecent(e.name, e.exec, e.icon, e.wmClass);
         launchApp(e.exec);
     } else if (!e.path.empty()) {
-        std::string quoted = "'";
-        for (char ch : e.path) {
-            if (ch == '\'') quoted += "'\\''";
-            else quoted += ch;
-        }
-        quoted += "'";
-        launchApp("xdg-open " + quoted);
+        launchApp(openPathCommand(e.path));
     }
     dirty = true;
 }
@@ -2320,6 +2546,12 @@ void Manager::endTabletGesture() {
         switchTabletApp(dx > 0 ? -1 : 1);  // drag right reveals the app on the left
     } else if (dy > 30) {
         tabletGoHome();
+    } else if (std::abs(dx) <= 30 && std::abs(dy) <= 30 && tabletAppOnScreen()) {
+        // A tap on the navigation bar: Back steps back through the open apps,
+        // Recents opens the switcher, the rest of the strip goes home.
+        if (tabletGestureStartX < screenW / 3) switchTabletApp(-1);
+        else if (tabletGestureStartX > screenW * 2 / 3) openTabletSwitcher();
+        else tabletGoHome();
     }
     dirty = true;
 }
@@ -2377,7 +2609,7 @@ void Manager::buildTabletDrawerApps() {
     // Settings lives in the shell rather than in the tablet folder, so it is
     // added to the drawer directly; the sentinel Exec opens the internal panel.
     TabletEntry settings;
-    settings.name = "Settings";
+    settings.name = i18n::tr("Settings");
     settings.icon = "preferences-system";
     settings.wmClass = "win11wm-settings";
     settings.exec = kSettingsExec;
@@ -2695,8 +2927,11 @@ void Manager::drawTabletDrawer(float a) {
     // wallpaper, so the home icons behind it read as tone rather than as shapes.
     // A heavier wash at the top makes the white search pill pop and fades the
     // wallpaper's busiest area out behind the grid.
-    comp.drawAcrylic(Rect{0, 0, screenW, screenH}, 0.f, theme::kTabletSplash, 0.91f,
-                     theme::kTabletSplash, a);
+    // The Launchpad's backdrop, verbatim: blur(25px) over a fully transparent
+    // surface, zero tint and no border, so the wallpaper is blurred behind the
+    // drawer rather than washed out under a panel colour.
+    comp.drawAcrylic(Rect{0, 0, screenW, screenH}, 0.f, theme::kLaunchTint, 0.0f,
+                     Color{0.f, 0.f, 0.f, 0.f}, a, 1.0f);
     comp.drawGradient(Rect{0, 0, screenW, std::max(1, screenH * 2 / 5)}, 0.f,
                       theme::kTabletDrawerScrimTop,
                       Color{theme::kTabletDrawerScrimTop.r, theme::kTabletDrawerScrimTop.g,
@@ -2712,18 +2947,32 @@ void Manager::drawTabletDrawer(float a) {
         Rect sr = tabletDrawerSearchRect;
         sr.y += rise;
         const float radius = float(sr.h) * 0.5f;
-        // Soft elevation: two offset washes under the pill read as a shadow at a
-        // distance, which is all the drawer needs to lift the field off the grid.
-        comp.drawRect(Rect{sr.x - 2, sr.y + 3, sr.w + 4, sr.h + 3}, radius + 2.f,
-                      theme::kTabletSearchShadow, 0.6f * a);
-        comp.drawRect(Rect{sr.x - 1, sr.y + 1, sr.w + 2, sr.h + 2}, radius + 1.f,
-                      theme::kTabletSearchShadow, 0.9f * a);
+        // The pill floats directly on the blurred backdrop, with no shadow
+        // underneath it. Liquid glass gives it the refractive surface; the
+        // fallback keeps the original gradient.
+        if (liquidGlass) {
+            LiquidGlassParams gp;
+            gp.blurAmount = glass.blur;
+            gp.refraction = glass.refraction;
+            gp.chromAberration = glass.chromAberration;
+            gp.edgeHighlight = glass.edgeHighlight;
+            gp.specular = glass.specular;
+            gp.fresnel = glass.fresnel;
+            gp.zRadius = glass.zRadius;
+            gp.saturation = glass.saturation;
+            gp.brightness = glass.brightness;
+            gp.cornerRadius = radius;
+            gp.opacity = a;
+            gp.shadowOpacity = 0.f;
+            comp.drawLiquidGlass(sr, gp);
+        } else {
+            comp.drawRect(sr.inflated(2), radius + 2.f, theme::kTabletSearchBorder, a);
+            comp.drawGradient(sr, radius, theme::kTabletSearch, theme::kTabletSearchBottom, a);
+        }
         // A live query gets a thin accent ring, so the field says it is filtering
         // without a second search screen.
         if (!tabletDrawerSearchText.empty())
             comp.drawRect(sr.inflated(3), radius + 3.f, theme::kTabletAccent, 0.90f * a);
-        comp.drawRect(sr.inflated(2), radius + 2.f, theme::kTabletSearchBorder, a);
-        comp.drawGradient(sr, radius, theme::kTabletSearch, theme::kTabletSearchBottom, a);
 
         const float glyph = float(sr.h);
         const int gx = sr.x + sr.h / 2 + 2;
@@ -2736,7 +2985,8 @@ void Manager::drawTabletDrawer(float a) {
         const int trailing = clearShown ? sr.h + 12 : 116;
         const int textMax = std::max(20, sr.right() - trailing - textX);
         const std::string shown =
-            tabletDrawerSearchText.empty() ? std::string("Search apps") : tabletDrawerSearchText;
+            tabletDrawerSearchText.empty() ? std::string(i18n::tr("Search apps"))
+                                          : tabletDrawerSearchText;
         const TextTex t = text.get(tabletFit(text, shown, textPx,
                                              tabletDrawerSearchText.empty() ? textMax
                                                                             : textMax - 6),
@@ -2835,10 +3085,10 @@ void Manager::drawTabletDrawer(float a) {
         const int cy = std::min(screenH - rise - 120, tabletDrawerGridTop + rise + 92);
         drawTabletSearchGlyph(comp, cx, cy, float(std::max(72, screenW / 12)),
                               alpha(theme::kTabletStatusSub, 0.55f), a);
-        drawTextCentered("No apps found", 20, Weight::Medium,
+        drawTextCentered(i18n::tr("No apps found"), 20, Weight::Medium,
                          alpha(theme::kTabletLabel, a),
                          Rect{0, cy + 54, screenW, 30});
-        drawTextCentered("Try a different name", 14, Weight::Regular,
+        drawTextCentered(i18n::tr("Try a different name"), 14, Weight::Regular,
                          alpha(theme::kTabletStatusSub, a),
                          Rect{0, cy + 84, screenW, 24});
     }
@@ -2948,7 +3198,7 @@ void Manager::drawTabletSwitcher() {
                          Rect{card.x + 16, card.bottom() - 42, card.w - 32, 30});
     }
     if (tabletSwitchOrder.empty())
-        drawTextCentered("No open apps", 15, Weight::Regular,
+        drawTextCentered(i18n::tr("No open apps"), 15, Weight::Regular,
                          alpha(theme::kTabletSplashSub, a),
                          Rect{0, 0, screenW, screenH});
 }
@@ -3492,21 +3742,11 @@ void Manager::updateTabletDockPhysics(double dtMs) {
         return;
     bool moved = false;
 
-    // --- magnification: swell under the pointer, sag back when it leaves -----
-    // The hit area is the pill plus a finger's width of grace, so resting a finger
-    // on the row swells it, and lifting it lets the icons deflate in place.
-    const bool overDock =
-        tabletDockRect.inflated(std::max(24, tabletDockIconSize)).contains(pointerX, pointerY);
-    const double focus = double(pointerX);
-    const double sigma = double(std::max(40, tabletDockIconSize)) * 1.05;
-    for (size_t i = 0; i < n; ++i) {
-        double want = 1.0;
-        if (overDock) {
-            const double dist = focus - double(tabletDockBaseRects[i].x + tabletDockBaseRects[i].w / 2);
-            want += 0.45 * std::exp(-dist * dist / (2.0 * sigma * sigma));
-        }
-        if (approach(tabletDockScale[i], want, dtMs, 90.0)) moved = true;
-    }
+    // No magnification: the tablet dock keeps every squircle at its resting size
+    // as the pointer sweeps it. Only the bounce below and the rubber band that
+    // parts the row during a drag move the icons.
+    for (size_t i = 0; i < n; ++i)
+        if (approach(tabletDockScale[i], 1.0, dtMs, 90.0)) moved = true;
 
     // --- the bounce: a decaying sinusoid over the natural scale -------------
     // An icon that was dropped on or launched from the dock gets one pop. The age
@@ -3534,7 +3774,7 @@ void Manager::updateTabletDockPhysics(double dtMs) {
     // walks off an edge. Each icon prowls from its base slot toward that picture
     // on the dock's own spring; the drop slot's icon count is stable while the
     // row parts, because the phantom claims that place in the row.
-    const double gap = double(std::max(14, tabletDockIconSize / 2));
+    const double gap = double(std::max(12, tabletDockIconSize / 5));
     const int phIndex =
         tabletDragOverDock ? (tabletDragDockSlot >= 0 ? tabletDragDockSlot : int(n)) : -1;
     const int items = int(n) + (phIndex >= 0 ? 1 : 0);

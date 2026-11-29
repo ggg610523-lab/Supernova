@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "i18n.h"
 #include "theme.h"
 
 #ifdef WIN11WM_WAYLAND
@@ -203,6 +204,29 @@ void Manager::render() {
         // resize down to one pixmap per frame.
         if (c->pixW <= 0 || !c->tex.valid()) ensurePixmap(c);
         drawClientSprite(c);
+    }
+
+    // Windows that closed themselves: the snapshot fades out over the same
+    // Fluent timeline the shell's own closes use.
+    if (on(kLayClients)) {
+        for (const ClosingGhost& g : closingGhosts) {
+            const double p = clamp01((nowMs() - g.start) / double(std::max(1, g.ms)));
+            if (p >= 1.0) continue;
+            // Ease-out cubic and a shrink toward the centre, the way macOS
+            // dismisses a window; the fade rides the same curve.
+            const double e = easeOutCubic(p);
+            WindowSprite s;
+            s.tex = g.tex;
+            const double sw = g.frame.w * (1.0 - 0.10 * e);
+            const double sh = g.frame.h * (1.0 - 0.10 * e);
+            s.frame = Rect{int(std::lround(g.frame.x + (g.frame.w - sw) / 2)),
+                           int(std::lround(g.frame.y + (g.frame.h - sh) / 2)),
+                           int(std::lround(sw)), int(std::lround(sh))};
+            s.radius = float(metrics::kRadius);
+            s.opacity = g.from * float(1.0 - e);
+            s.shadowScale = 0.5f;
+            comp.drawWindow(s);
+        }
     }
 
     if (on(kLayClients)) drawLaunches();
@@ -679,20 +703,21 @@ void Manager::drawConfirmDelete() {
     comp.drawAcrylic(panel, float(metrics::kFlyoutRadius), theme::kFlyoutTint, 0.95f,
                      theme::kShellBorder, 1.0f);
 
-    drawTextCentered("Delete this folder?", 17, Weight::Bold, theme::kText,
+    drawTextCentered(i18n::tr("Delete this folder?"), 17, Weight::Bold, theme::kText,
                      Rect{panel.x, panel.y + 26, panel.w, 24});
     drawTextCentered(ellipsize(text, confirmDeleteName, 14, panel.w - 48), 14, Weight::Regular,
                      theme::kTextMuted, Rect{panel.x, panel.y + 56, panel.w, 20});
-    drawTextCentered("Everything inside it goes too, and this cannot be undone.", 12,
-                     Weight::Regular, theme::kTextMuted, Rect{panel.x, panel.y + 82, panel.w, 20});
+    drawTextCentered(i18n::tr("Everything inside it goes too, and this cannot be undone."),
+                     12, Weight::Regular, theme::kTextMuted,
+                     Rect{panel.x, panel.y + 82, panel.w, 20});
 
     struct Btn {
         Rect r;
         const char* label;
         bool danger;
     };
-    const Btn btns[2] = {{confirmDeleteCancel, "Cancel", false},
-                         {confirmDeleteOk, "Delete", true}};
+    const Btn btns[2] = {{confirmDeleteCancel, i18n::tr("Cancel"), false},
+                         {confirmDeleteOk, i18n::tr("Delete"), true}};
     for (const Btn& b : btns) {
         comp.drawRect(b.r, 6.f, theme::kFieldFill, 0.92f);
         comp.drawRect(b.r, 6.f, b.danger ? theme::kAccent : theme::kShellBorder,
@@ -857,8 +882,11 @@ void Manager::drawDesktop() {
     if (on(1u << 1) && tabletAnim < 0.999) drawDesktopIcons();
     mark("icons", t0);
     if (tabletAnim > 0.001) {
-        if (on(1u << 2)) drawWidgets();
-        if (on(1u << 3)) drawTabletHome();
+        // A full-screen tablet app hides the home screen completely; painting the
+        // grid, cards and dock underneath it is wasted work every frame.
+        const bool homeVisible = !tabletHomeHiddenByApp();
+        if (homeVisible && on(1u << 2)) drawWidgets();
+        if (homeVisible && on(1u << 3)) drawTabletHome();
     } else if (on(1u << 2)) {
         drawWidgets();
     }
@@ -1082,8 +1110,10 @@ void Manager::drawClientSprite(Client* c) {
             opacity *= 1.0 - m * m;
         }
         if (c->vanish > 0.0) {
+            // Apple's close: the whole window shrinks toward its centre while it
+            // fades, rather than just dissolving in place.
             opacity *= 1.0 - c->vanish;
-            scale *= 1.0 - 0.06 * c->vanish;
+            scale *= 1.0 - 0.10 * c->vanish;
         }
     }
     if (opacity <= 0.01) return;
@@ -1118,10 +1148,19 @@ void Manager::drawClientSprite(Client* c) {
     s.captionH = c->captionH;
     s.maximized = c->maximizedH && c->maximizedV;
     s.glass = c->blurBehind;
+    // A tablet app is edge to edge: no rounded window shape and no shadow, so
+    // the only chrome on screen is the status bar and the navigation bar.
     s.radius = radiusOverride >= 0.f ? radiusOverride
-               : ((c->fullscreen || s.maximized) ? 0.f : float(metrics::kRadius));
+               : ((c->fullscreen || s.maximized || c->tabletApp) ? 0.f
+                                                                : float(metrics::kRadius));
     s.focused = (c == focused) && !c->closing;
     s.opacity = float(opacity);
+    // Windows that draw their own chrome sit closer to the desktop than a framed
+    // window does: half the usual shadow keeps the halo from swallowing the edges.
+    // The widget gallery is a sheet pinned to the desktop, so it casts none.
+    const bool gallerySheet = c->appName.find("widget") != std::string::npos &&
+                              c->appName.find("gallery") != std::string::npos;
+    s.shadowScale = (gallerySheet || c->tabletApp) ? 0.f : (c->frameless ? 0.5f : 1.f);
     s.attention = float(c->attentionPulse) * 0.85f;
     s.minHover = float(c->hoverFade[0]);
     s.maxHover = float(c->hoverFade[1]);
@@ -1299,13 +1338,32 @@ void Manager::drawTaskbar() {
         comp.drawRect(Rect{0, y - i, screenW, 1}, 0.f, theme::kShadow, a);
     }
 
-    // The Windows 11 web clone's taskbar background: a translucent theme fill over
-    // a strongly saturated, blurred backdrop. The compositor samples the
-    // pre-blurred wallpaper, so tinting the blur by `tintAmount` at full surface
-    // alpha reproduces `rgba(tint, opacity)` over `backdrop-filter` exactly, and
-    // the desktop behind the bar no longer shows through sharp.
-    comp.drawAcrylic(bar, 0.f, theme::kTaskbarTint, theme::kTaskbarTintOpacity,
-                     theme::kShellLine, 1.0f, theme::kTaskbarSaturate);
+    // Liquid glass uses the exact web library pipeline. The fallback path paints
+    // the Windows 11 web clone's acrylic: a translucent theme fill over a
+    // strongly saturated, blurred backdrop.
+    if (liquidGlass) {
+        // Literal FS_GLASS from liquidglass/src/shaders.ts. The taskbar already
+        // paints its own shadow above, so the shader's drop shadow is off.
+        LiquidGlassParams gp;
+        gp.blurAmount = glass.blur;
+        gp.refraction = glass.refraction;
+        gp.chromAberration = glass.chromAberration;
+        gp.edgeHighlight = glass.edgeHighlight;
+        gp.specular = glass.specular;
+        gp.fresnel = glass.fresnel;
+        gp.zRadius = glass.zRadius;
+        gp.saturation = glass.saturation;
+        gp.opacity = 1.0f;
+        gp.cornerRadius = 0.0f;
+        gp.tintStrength = 0.55f;
+        gp.brightness =
+            std::clamp((theme::isLight() ? 0.12f : -0.42f) + glass.brightness, -1.0f, 1.0f);
+        gp.shadowOpacity = glass.shadowOpacity;
+        comp.drawLiquidGlass(bar, gp);
+    } else {
+        comp.drawAcrylic(bar, 0.f, theme::kTaskbarTint, theme::kTaskbarTintOpacity,
+                         theme::kShellLine, 1.0f, theme::kTaskbarSaturate);
+    }
     comp.drawRect(Rect{0, y, screenW, 1}, 0.f, theme::kShellBorder);
 
     // Glass sheen: the first few rows fade from the bright hairline down into the
@@ -1321,11 +1379,9 @@ void Manager::drawTaskbar() {
 
     // The bold ring button at the left end of the bar: white on the dark bar, black
     // on the light one, straight from applyMode(), so it tracks the mode like
-    // everything else. Draw a solid disc, then redraw the taskbar's own acrylic
-    // over the middle to punch the hole. Both passes are opaque, so the inner
-    // acrylic reproduces the surface it is sitting on exactly, leaving only the
-    // ring -- no ring primitive needed. It has no action yet; its hover already
-    // glows, and a press would live beside Start's.
+    // everything else. It is a true annulus, so the centre stays transparent and
+    // the taskbar's liquid glass shows through. It has no action yet; its hover
+    // already glows, and a press would live beside Start's.
     if (circleButtonRect.w > 0) {
         const float rad = float(circleButtonRect.w) * 0.5f;
         const int thick = std::max(4, circleButtonRect.w / 5);  // bold stroke
@@ -1381,16 +1437,16 @@ void Manager::drawTaskbar() {
                               float(size), white, a * 0.25f, y);
             }
         }
-        comp.drawRect(circleButtonRect, rad, theme::kCircleRing);
+        // A true annular ring: the centre stays transparent so the taskbar's
+        // liquid glass shows through instead of an acrylic-filled inner disc.
+        const float ringR = std::max(0.f, rad - float(thick) * 0.5f);
+        comp.drawArc(ccx, ccy, ringR, float(thick), 0.f, 6.2831853f,
+                     theme::kCircleRing);
         // The ring itself picks up the white a little as it lights, so the glow
         // is not only a halo around an unchanged circle.
         if (circleHoverAnim > 0.001)
-            comp.drawRect(circleButtonRect, rad, white,
-                          float(circleHoverAnim) * 0.30f);
-        comp.drawAcrylic(circleButtonRect.inflated(-thick),
-                         std::max(0.f, rad - float(thick)), theme::kTaskbarTint,
-                         theme::kTaskbarTintOpacity, theme::kShellLine, 1.0f,
-                         theme::kTaskbarSaturate);
+            comp.drawArc(ccx, ccy, ringR, float(thick), 0.f, 6.2831853f, white,
+                         float(circleHoverAnim) * 0.30f);
     }
 
     // Windows 11 lifts and slightly enlarges the icon under the cursor rather than
@@ -1412,6 +1468,28 @@ void Manager::drawTaskbar() {
         const Rect icon{cx - box / 2, cy - box / 2 - int(std::lround(g)) - up, box, box};
         drawStartGlyph(icon, theme::kGlyph);
     }
+
+    // A running app's WM_CLASS is often its desktop id (Mayonnaise uses the id
+    // as the Wayland app_id), while the launcher's icon name and StartupWMClass
+    // use the short name. Match the window back to its launcher so the button
+    // wears the app's real icon instead of a letter tile.
+    const auto sameName = [](const std::string& a, const std::string& b) {
+        if (a.size() != b.size()) return false;
+        for (size_t k = 0; k < a.size(); ++k)
+            if (std::tolower(static_cast<unsigned char>(a[k])) !=
+                std::tolower(static_cast<unsigned char>(b[k])))
+                return false;
+        return true;
+    };
+    const auto appForWindow = [&](const Client* w) -> const AppEntry* {
+        for (const std::vector<AppEntry>* list : {&apps, &pinned, &recents}) {
+            for (const AppEntry& a : *list) {
+                if (!a.wmClass.empty() && sameName(a.wmClass, w->appName)) return &a;
+                if (!a.name.empty() && sameName(a.name, w->title)) return &a;
+            }
+        }
+        return nullptr;
+    };
 
     for (size_t i = 0; i < taskItems.size(); ++i) {
         const TaskItem& it = taskItems[i];
@@ -1484,10 +1562,14 @@ void Manager::drawTaskbar() {
                                 side, side};
             // No backplate or glow on the focused button: the pill and dot carry the
             // state, and the icon's own lift is the whole hover response.
+            const AppEntry* entry = appForWindow(w);
             if (w->iconTex && w->iconW > 0) {
                 comp.drawTex(w->iconTex, iconArea, 4.f, Color{1.f, 1.f, 1.f, 1.f},
                              float(appear), true, true);
-            } else if (!drawAppIcon(iconArea, w->appName, w->appName, 5.f, float(appear))) {
+            } else if (!drawAppIcon(iconArea,
+                                    entry && !entry->icon.empty() ? entry->icon : w->appName,
+                                    entry && !entry->wmClass.empty() ? entry->wmClass : w->appName,
+                                    5.f, float(appear))) {
                 drawAppTile(iconArea, w->title, 5.f, tileTint(w->title), false);
             }
         }
@@ -1701,7 +1783,8 @@ void Manager::drawStartMenu() {
     drawSearchGlyph(Rect{search.x + padX, search.y + (search.h - glyph) / 2, glyph, glyph},
                     theme::kLaunchSearchText);
     {
-        const std::string label = searchText.empty() ? std::string("Search") : searchText;
+        const std::string label =
+            searchText.empty() ? std::string(i18n::tr("Search")) : searchText;
         const Color col = searchText.empty() ? theme::kLaunchSearchText : theme::kLaunchLabel;
         const int maxW = search.w - 2 * padX - glyph - 10;
         const TextTex t = text.get(ellipsize(text, label, 13, maxW), 13, Weight::Regular);
@@ -1827,7 +1910,8 @@ void Manager::drawStartMenu() {
     }
 
     if (appFiltered.empty()) {
-        drawTextCentered("No apps match \u201c" + searchText + "\u201d", 15, Weight::Regular,
+        drawTextCentered(i18n::tf("No apps match \u201c%s\u201d", searchText.c_str()), 15,
+                         Weight::Regular,
                          theme::kLaunchSearchText,
                          Rect{0, searchRect.bottom() + 40, screenW, 40});
     }
@@ -1914,11 +1998,11 @@ void Manager::drawContextMenu() {
         struct tm lt {};
         localtime_r(&now, &lt);
         const int hour = lt.tm_hour;
-        const char* greet = hour < 5    ? "Good night"
-                            : hour < 12 ? "Good morning"
-                            : hour < 17 ? "Good afternoon"
-                            : hour < 22 ? "Good evening"
-                                        : "Good night";
+        const char* greet = hour < 5    ? i18n::tr("Good night")
+                            : hour < 12 ? i18n::tr("Good morning")
+                            : hour < 17 ? i18n::tr("Good afternoon")
+                            : hour < 22 ? i18n::tr("Good evening")
+                                        : i18n::tr("Good night");
         drawTextAt(ellipsize(text, greet, 18, panel.w - 32), 18, Weight::Medium, theme::kText,
                    panel.x + 16, panel.y + 14);
         char dateStr[48] = {0};
@@ -1938,7 +2022,7 @@ void Manager::drawContextMenu() {
         // glance. Every cell was placed by layoutRingMenu. When there are no
         // recents yet the empty grid gets its own short note.
         if (contextRecents.empty()) {
-            drawTextCentered("No recent apps", 13, Weight::Regular, theme::kTextDim,
+            drawTextCentered(i18n::tr("No recent apps"), 13, Weight::Regular, theme::kTextDim,
                              Rect{panel.x, top, panel.w, ringGridH});
         }
         for (size_t i = 0; i < contextRecents.size() && i < ringRecentRects.size(); ++i) {
@@ -1965,7 +2049,8 @@ void Manager::drawContextMenu() {
                                             ringFilesLabelTop - 5,
                                             contextRect.w - 20, 1}),
                           0.f, theme::kShellBorder, a * 0.8f);
-            drawTextAt("Recent files", 11, Weight::Medium, theme::kTextMuted, panel.x + 16,
+            drawTextAt(i18n::tr("Recent files"), 11, Weight::Medium, theme::kTextMuted,
+                       panel.x + 16,
                        panel.y + (ringFilesLabelTop - contextRect.y) + 4);
         }
         for (size_t i = 0; i < ringFileRects.size() && i < size_t(ringFilesShown); ++i) {
@@ -2001,8 +2086,8 @@ void Manager::drawContextMenu() {
         // surfaces agree about what "sleep" and "restart" look like.
         static const char* const kPowerGlyph[metrics::kRingPowerCount] = {
             "lucide-moon", "lucide-log-out", "lucide-rotate-cw", "lucide-power"};
-        static const char* const kPowerLabel[metrics::kRingPowerCount] = {
-            "Sleep", "Log out", "Restart", "Power"};
+        const char* const kPowerLabel[metrics::kRingPowerCount] = {
+            i18n::tr("Sleep"), i18n::tr("Log out"), i18n::tr("Restart"), i18n::tr("Power")};
         for (size_t i = 0; i < ringPowerRects.size() && i < metrics::kRingPowerCount; ++i) {
 const Rect cell = grow(ringPowerRects[i]);
             const size_t idx = contextRecents.size() + size_t(ringFilesShown) + i;
@@ -2034,6 +2119,39 @@ const Rect cell = grow(ringPowerRects[i]);
         const Color col = mixColor(theme::kTextIdle, theme::kText, float(hv));
         drawTextAt(contextItems[i], 13, Weight::Regular, col, item.x + 14,
                    item.y + (item.h - 18) / 2);
+        // The Widgets row advertises the submenu it opens.
+        if (contextSubmenuRow >= 0 && int(i) == contextSubmenuRow && !contextSubmenu)
+            drawTextRight("\u203A", 17, Weight::Regular, theme::kTextMuted, item.right() - 12,
+                          item.y + (item.h - 20) / 2);
+    }
+
+    // The Widgets submenu, drawn beside the row that opened it. It shares the
+    // flyout's material and row geometry, so it reads as the same menu grown a
+    // branch rather than a second, unrelated surface.
+    if (contextSubmenu && !contextSubRows.empty()) {
+        const Rect sub{contextSubRect.x, contextSubRect.y + dy, contextSubRect.w,
+                       contextSubRect.h};
+        comp.drawAcrylic(sub, float(metrics::kFlyoutRadius), theme::kFlyoutTint, 0.92f,
+                         theme::kShellBorder, a);
+        static const char* const kKindNames[] = {"Clock", "Battery", "Calendar", "Weather",
+                                                 "Digital Clock", "Smart Apps"};
+        for (size_t i = 0; i < contextSubRows.size(); ++i) {
+            Rect row = contextSubRows[i];
+            row.y += dy;
+            const bool gallery = i == 6;
+            // A hairline keeps the gallery apart from the cards themselves.
+            if (gallery)
+                comp.drawRect(Rect{row.x + 6, row.y - 1, row.w - 12, 1}, 0.f,
+                              theme::kShellBorder, a * 0.8f);
+            if (int(i) == contextSubHover)
+                comp.drawRect(row, 4.f, theme::kItemHover, a);
+            const std::string label =
+                gallery ? i18n::tr("Widget Gallery")
+                        : i18n::tr(kKindNames[std::min<size_t>(i, 5)]);
+            drawTextAt(label, 13, Weight::Regular,
+                       int(i) == contextSubHover ? theme::kText : theme::kTextIdle,
+                       row.x + 14, row.y + (row.h - 18) / 2);
+        }
     }
 }
 
@@ -2110,7 +2228,7 @@ void Manager::drawAltTab() {
                          selected ? theme::kText : theme::kTextIdle,
                          Rect{card.x + 10, card.y + cardH - 30, cardW - 20, 22});
     }
-    drawTextCentered("Release Alt to switch", 12, Weight::Regular, theme::kTextMuted,
+    drawTextCentered(i18n::tr("Release Alt to switch"), 12, Weight::Regular, theme::kTextMuted,
                      Rect{0, y0 + cardH + 16, screenW, 20});
 }
 
@@ -2131,7 +2249,7 @@ void Manager::drawTaskView() {
     }
     taskViewRects.clear();
     if (altTabOrder.empty()) {
-        drawTextCentered("No open windows", 16, Weight::Regular, theme::kTextMuted,
+        drawTextCentered(i18n::tr("No open windows"), 16, Weight::Regular, theme::kTextMuted,
                          Rect{0, 0, screenW, screenH});
         return;
     }
@@ -2165,7 +2283,8 @@ void Manager::drawTaskView() {
                          hovered ? theme::kText : theme::kTextIdle,
                          Rect{cell.x + 14, cell.y + cell.h - 34, cell.w - 28, 26});
     }
-    drawTextCentered("Task view", 20, Weight::Medium, theme::kText, Rect{0, 18, screenW, 34});
+    drawTextCentered(i18n::tr("Task view"), 20, Weight::Medium, theme::kText,
+                     Rect{0, 18, screenW, 34});
 }
 
 }  // namespace wm

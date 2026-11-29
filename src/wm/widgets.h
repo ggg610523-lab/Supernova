@@ -22,6 +22,9 @@ enum class WidgetKind {
     SmartApps,     // resizable large folder: a grid of live app icons
 };
 
+/// The mailbox key the gallery writes ("clock", "weather", ...) as a kind.
+bool widgetKindFromName(const std::string& name, WidgetKind& out);
+
 // One app inside a Smart Apps folder. A snapshot of the launcher -- name, icon
 // name and WM class -- so the folder keeps working, and keeps its artwork, even
 // when the .desktop file behind it is gone. exec non-empty means "run this",

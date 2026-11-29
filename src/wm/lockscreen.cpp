@@ -2,6 +2,7 @@
 
 #include "apps.h"
 #include <compositor.h>
+#include "i18n.h"
 #include "icons.h"
 #include "motion.h"
 #include "text.h"
@@ -238,7 +239,7 @@ struct LockScreen::Impl {
     }
 #else
     bool pamAuth(const std::string&) {
-        typedError = "PAM support is unavailable";
+        typedError = i18n::tr("PAM support is unavailable");
         return false;
     }
 #endif
@@ -260,12 +261,12 @@ struct LockScreen::Impl {
             return true;
         }
         if (password.empty()) {
-            error = "Enter your password";
+            error = i18n::tr("Enter your password");
             return true;
         }
         const User* u = selected();
         if (!u) {
-            error = "No user selected";
+            error = i18n::tr("No user selected");
             return true;
         }
         user = u->name;
@@ -281,7 +282,8 @@ struct LockScreen::Impl {
             }
             beginClose();
         } else {
-            error = typedError.empty() ? "Incorrect password" : typedError;
+            error = typedError.empty() ? std::string(i18n::tr("Incorrect password"))
+                                       : typedError;
         }
         return true;
     }
@@ -732,7 +734,8 @@ void LockScreen::draw(Compositor& comp, Text& text, IconStore& icons, int screen
                 }
             }
             const int av = touch ? 40 : 36;
-            const std::string name = selected ? selected->display : "User";
+            const std::string name =
+                selected ? selected->display : std::string(i18n::tr("User"));
             const TextTex nt = text.get(name, touch ? 17 : 16, Weight::Medium);
             const int groupW = av + 10 + (nt.tex ? nt.w : 0);
             const int gx = (screenW - groupW) / 2;
@@ -755,7 +758,8 @@ void LockScreen::draw(Compositor& comp, Text& text, IconStore& icons, int screen
         }
 
         drawTextCentered(comp, text,
-                         impl_->mode == Mode::Login ? "Enter Password" : "Enter Passcode",
+                         i18n::tr(impl_->mode == Mode::Login ? "Enter Password"
+                                                           : "Enter Passcode"),
                          touch ? 15 : 15, Weight::Medium, rgb(0xFFFFFF, 0.92f),
                          Rect(0, titleY, screenW, 20), a);
 
@@ -835,7 +839,8 @@ void LockScreen::draw(Compositor& comp, Text& text, IconStore& icons, int screen
             comp.drawRect(impl_->fieldRect, 14.0f,
                           impl_->error.empty() ? rgb(0xFFFFFF, 0.14f) : rgb(0xFF453A, 0.72f), a);
             if (impl_->password.empty()) {
-                drawTextLeft(comp, text, "Password", touch ? 16 : 15, Weight::Regular,
+                drawTextLeft(comp, text, i18n::tr("Password"), touch ? 16 : 15,
+                             Weight::Regular,
                              dim, impl_->fieldRect.x + 18,
                              impl_->fieldRect.y + impl_->fieldRect.h / 2, a);
             } else {
@@ -852,13 +857,14 @@ void LockScreen::draw(Compositor& comp, Text& text, IconStore& icons, int screen
             drawTextCentered(comp, text, ">", 21, Weight::Bold, white, impl_->unlockRect, a);
             impl_->keypadToggleRect = Rect(screenW / 2 - 82, impl_->fieldRect.bottom() + 18,
                                            164, 32);
-            drawTextCentered(comp, text, "Use PIN keypad", touch ? 14 : 13, Weight::Medium,
+            drawTextCentered(comp, text, i18n::tr("Use PIN keypad"), touch ? 14 : 13,
+                         Weight::Medium,
                              rgb(0xFFFFFF, 0.72f), impl_->keypadToggleRect, a);
         }
 
         impl_->cancelRect = Rect(screenW / 2 - 60, screenH - (touch ? 72 : 64), 120, 30);
         if (impl_->mode == Mode::Lock) {
-            drawTextCentered(comp, text, "Cancel", touch ? 14 : 13, Weight::Medium, muted,
+            drawTextCentered(comp, text, i18n::tr("Cancel"), touch ? 14 : 13, Weight::Medium, muted,
                              impl_->cancelRect, a);
         } else {
             impl_->cancelRect = Rect{};
@@ -877,9 +883,10 @@ void LockScreen::draw(Compositor& comp, Text& text, IconStore& icons, int screen
         const int mx = (screenW - menuW) / 2;
         const int my = (screenH - menuH) / 2;
         comp.drawRect(Rect(mx, my, menuW, menuH), 28.0f, rgb(0x1C1C1E, 0.96f), a);
-        drawTextCentered(comp, text, "Power", 17, Weight::Medium, white,
+        drawTextCentered(comp, text, i18n::tr("Power"), 17, Weight::Medium, white,
                          Rect(mx, my + 18, menuW, 26), a);
-        const char* labels[3] = {"Sleep", "Restart", "Shut Down"};
+        const char* labels[3] = {i18n::tr("Sleep"), i18n::tr("Restart"),
+                                 i18n::tr("Shut Down")};
         for (int i = 0; i < 3; ++i) {
             const Rect r(mx + 16, my + 54 + i * 56, menuW - 32, 48);
             impl_->powerRects[i] = r;

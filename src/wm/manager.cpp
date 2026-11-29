@@ -188,9 +188,10 @@ void Manager::setupRootProperties() {
                     reinterpret_cast<const unsigned char*>(&zero), 1);
     XChangeProperty(dpy, root, A.netShowingDesktop, XA_CARDINAL, 32, PropModeReplace,
                     reinterpret_cast<const unsigned char*>(&zero), 1);
-    const char desktopName[] = "Desktop";
+    const std::string desktopName = i18n::tr("Desktop");
     XChangeProperty(dpy, root, A.netDesktopNames, A.utf8String, 8, PropModeReplace,
-                    reinterpret_cast<const unsigned char*>(desktopName), sizeof(desktopName) - 1);
+                    reinterpret_cast<const unsigned char*>(desktopName.c_str()),
+                    long(desktopName.size()));
     const long geometry[2] = {screenW, screenH};
     XChangeProperty(dpy, root, A.netDesktopGeometry, XA_CARDINAL, 32, PropModeReplace,
                     reinterpret_cast<const unsigned char*>(geometry), 2);
@@ -334,6 +335,10 @@ int Manager::run(const Options& options) {
     // Same for the palette: the shell comes up light or dark as the user left it.
     // Done before the first frame so nothing is ever painted in the wrong mode.
     theme::applyMode(loadThemeMode());
+    // The saved UI language (or the session locale on first run) is resolved
+    // before any launcher names are built, so the Start menu starts translated.
+    i18n::setCurrent(i18n::loadFromDisk());
+    log("language: %s (%s)", i18n::name(i18n::current()), i18n::code(i18n::current()));
     updateWorkArea();
     apps = scanApps();
     pinned = loadPinned();
@@ -347,6 +352,8 @@ int Manager::run(const Options& options) {
     desktopItems = scanDesktop();
     desktopIconPlacement = loadDesktopIconPlacement();
     desktopNoOverlap = loadDesktopNoOverlap();
+    liquidGlass = loadLiquidGlass();
+    glass = loadGlassSettings();
     layoutDesktopIcons();
     initWidgets();
     // Widgets claim desktop cells; lay the grid out again after their saved
@@ -372,7 +379,21 @@ int Manager::run(const Options& options) {
         log("tablet mode: starting on the iOS-like home screen");
     }
     if (const char* v = std::getenv("WIN11WM_OPEN_SETTINGS")) {
-        if (v[0] == '1') openSettings();
+        if (v[0] == '1') {
+            // Prefer the Mayonnaise Settings app; fall back to the internal panel.
+            const std::string app = settingsAppPath();
+            if (!app.empty()) {
+                std::string quoted = "'";
+                for (char ch : app) {
+                    if (ch == '\'') quoted += "'\\''";
+                    else quoted += ch;
+                }
+                quoted += "'";
+                pendingLaunches.push_back(quoted);
+            } else {
+                openSettings();
+            }
+        }
     }
 
     // Unified replacement for the old SDL prototype's "--embed prog": the single
@@ -421,6 +442,13 @@ void Manager::loop() {
             handleEvent(ev);
         }
         if (!running) break;
+        if (settingsReloadRequested) {
+            settingsReloadRequested = 0;
+            reloadSettingsFromDisk();
+        }
+        // A widget dropped from the gallery is waiting in the config directory;
+        // consume it before deciding what to paint.
+        checkWidgetDropRequest();
 
         tickAnimations(nowMs());
         if (opts->frames > 0) dirty = true;  // self test: render every iteration
@@ -451,6 +479,14 @@ void Manager::loop() {
         // battery every few seconds. Wake often enough to service them.
         int timeout = opts->stats ? 400 : -1;
         if (!widgets.empty() && (timeout < 0 || 250 < timeout)) timeout = 250;
+        // The gallery hands a drop over through a file once the pointer leaves
+        // it. Wake often enough that a drop appears as soon as it is let go,
+        // even if the gallery window is still up.
+        for (const auto& cp : clients)
+            if (cp->appName == "widget-gallery") {
+                if (timeout < 0 || 120 < timeout) timeout = 120;
+                break;
+            }
         // The lock screen watches logind while idle and animates its reveal
         // while it is up, so the event loop must wake for it.
         if (lockScreen) {
@@ -464,6 +500,27 @@ void Manager::loop() {
         poll(&p, 1, timeout);
         if (opts->stats) dirty = true;
     }
+}
+
+void Manager::reloadSettingsFromDisk() {
+    theme::applyMode(loadThemeMode());
+    const i18n::Lang lang = i18n::loadFromDisk();
+    if (lang != i18n::current()) {
+        i18n::setCurrent(lang);
+        refreshShellLanguage();
+    }
+    const int h = loadTaskbarHeight();
+    if (h != metrics::taskbarH) {
+        metrics::taskbarH = h;
+        updateWorkArea();
+    }
+    desktopNoOverlap = loadDesktopNoOverlap();
+    liquidGlass = loadLiquidGlass();
+    glass = loadGlassSettings();
+    layoutDesktopIcons();
+    if (settingsOpen || (settingsClient && settingsClient->internalSettings))
+        layoutSettings();
+    dirty = true;
 }
 
 void Manager::tickAnimations(double now) {
@@ -556,6 +613,19 @@ void Manager::tickAnimations(double now) {
     for (auto& cp : clients) {
         Client* c = cp.get();
         if (c->minimized && c->mapped && !c->closing && c->minFade >= 1.0) unmapClient(c);
+    }
+
+    // Closing snapshots: free each texture once its fade has run out.
+    for (size_t i = closingGhosts.size(); i-- > 0;) {
+        ClosingGhost& g = closingGhosts[i];
+        if (now < g.start + g.ms) {
+            dirty = true;
+            continue;
+        }
+        comp.releasePixmap(g.tex.tex);
+        g.tex = WindowTex{};
+        closingGhosts.erase(closingGhosts.begin() + static_cast<ptrdiff_t>(i));
+        dirty = true;
     }
 
     // Shell transitions (Start menu, Task View, Alt-Tab).
@@ -971,6 +1041,10 @@ void Manager::tickFluidMotion(double dtMs) {
         contextWidget = -1;
         contextDesktop = -1;
         contextHover = -1;
+        contextSubmenu = false;
+        contextSubmenuRow = -1;
+        contextSubHover = -1;
+        contextSubRows.clear();
         // The ring menu's cells go the same way, and its mode flag with them, so
         // the next flyout starts from a clean slate.
         contextRing = false;
@@ -1207,9 +1281,12 @@ void Manager::updateHoverStates(int px, int py) {
     if (contextOpen) {
         // Context-menu item hover, so the row under the pointer lights up (and,
         // with the eased ctxHover, fades back out as the pointer leaves it).
+        // The Widgets submenu is its own panel, so it gets its own hover row.
         const int newCtx = contextRowAt(px, py);
-        if (newCtx != contextHover) {
+        const int newSub = contextSubmenu ? contextSubRowAt(px, py) : -1;
+        if (newCtx != contextHover || newSub != contextSubHover) {
             contextHover = newCtx;
+            contextSubHover = newSub;
             changed = true;
         }
     }
@@ -1357,6 +1434,10 @@ void Manager::closeOverlays() {
     // The menu's items are kept until its close animation finishes (tickFluid
     // Motion drops them); clearing the hover lets the highlight fade out with it.
     contextHover = -1;
+    contextSubmenu = false;
+    contextSubmenuRow = -1;
+    contextSubHover = -1;
+    contextSubRows.clear();
     ccHover = -1;
     if (wasCc) endCcDrag();
     if (was) {
@@ -1563,6 +1644,14 @@ void Manager::mapClient(Client* c) {
     c->animMs = metrics::kAnimMs;
     c->animStart = nowMs();
     c->animFrom = c->frame;
+    // The gallery is a popup, not a document window: grow it out of the menu
+    // point that opened it instead of fading it in at its final size.
+    if (galleryAnchor.x >= 0 && c->appName.find("widget") != std::string::npos &&
+        c->appName.find("gallery") != std::string::npos) {
+        const int ax = galleryAnchor.x, ay = galleryAnchor.y;
+        c->animFrom = Rect{ax - 12, ay - 10, 24, 20};
+        galleryAnchor = Point{-1, -1};
+    }
     c->needsRepaint = true;
     ensurePixmap(c);
     updateClientList();
@@ -2056,7 +2145,7 @@ void Manager::openPinMenu(int appIndex, int pinIndex, int x, int y) {
     contextPin = pinIndex;
     contextApp = appIndex;
     contextItems.clear();
-    contextItems.push_back(isPinned(*app) ? "Unpin from taskbar" : "Pin to taskbar");
+    contextItems.push_back(i18n::tr(isPinned(*app) ? "Unpin from taskbar" : "Pin to taskbar"));
 
     const int itemH = 32;
     const int width = 200;
@@ -2516,12 +2605,12 @@ void Manager::showContextMenu(Client* c, int x, int y) {
     contextPin = -1;
     contextApp = -1;
     contextItems.clear();
-    contextItems.push_back((c->maximizedH && c->maximizedV) ? "Restore" : "Maximize");
-    contextItems.push_back("Minimize");
-    contextItems.push_back(c->fullscreen ? "Exit full screen" : "Full screen");
-    contextItems.push_back("Snap left");
-    contextItems.push_back("Snap right");
-    contextItems.push_back("Close");
+    contextItems.push_back(i18n::tr((c->maximizedH && c->maximizedV) ? "Restore" : "Maximize"));
+    contextItems.push_back(i18n::tr("Minimize"));
+    contextItems.push_back(i18n::tr(c->fullscreen ? "Exit full screen" : "Full screen"));
+    contextItems.push_back(i18n::tr("Snap left"));
+    contextItems.push_back(i18n::tr("Snap right"));
+    contextItems.push_back(i18n::tr("Close"));
 
     const int itemH = 32;
     const int width = 200;
@@ -2553,34 +2642,38 @@ void Manager::openDesktopMenu(int x, int y) {
     contextApp = -1;
     contextSmartApp = -1;
     contextItems.clear();
+    contextSubmenu = false;
+    contextSubmenuRow = -1;
+    contextSubHover = -1;
+    contextSubRows.clear();
     if (contextWidget >= 0) {
         // A Smart Apps folder is renamed where it sits; the others have no name.
         if (contextWidget < int(widgets.size()) &&
             widgets[size_t(contextWidget)].kind == WidgetKind::SmartApps) {
             // Opened on an app, the menu can take that one out of the folder.
             contextSmartApp = smartAppsAppAt(contextWidget, x, y);
-            if (contextSmartApp >= 0) contextItems.push_back("Remove App");
-            contextItems.push_back("Rename Widget");
+            if (contextSmartApp >= 0) contextItems.push_back(i18n::tr("Remove App"));
+            contextItems.push_back(i18n::tr("Rename Widget"));
         }
-        contextItems.push_back("Remove Widget");
+        contextItems.push_back(i18n::tr("Remove Widget"));
     }
     // Only a folder can be renamed or deleted as a folder. A plain file is the
     // user's, and this menu does not manage files.
     if (contextDesktop >= 0 && contextDesktop < int(desktopItems.size()) &&
         desktopItems[size_t(contextDesktop)].isDir) {
-        contextItems.push_back("Rename Folder");
-        contextItems.push_back("Delete Folder");
+        contextItems.push_back(i18n::tr("Rename Folder"));
+        contextItems.push_back(i18n::tr("Delete Folder"));
     }
-    contextItems.push_back("New Folder");
-    contextItems.push_back("Add Clock Widget");
-    contextItems.push_back("Add Battery Widget");
-    contextItems.push_back("Add Calendar Widget");
-    contextItems.push_back("Add Weather Widget");
-    contextItems.push_back("Add Digital Clock Widget");
-    contextItems.push_back("Add Smart Apps Widget");
+    // One Widgets row replaces the old list of Add ... Widget entries: it opens
+    // a submenu with the same choices and the gallery at the bottom.
+    contextItems.push_back(i18n::tr("New Folder"));
+    contextItems.push_back(i18n::tr("Sort Desktop"));
+    contextSubmenuRow = int(contextItems.size());
+    contextItems.push_back(i18n::tr("Widgets"));
     // The desktop no-overlap guard, shown as the state it is in so the row both
     // reports and flips it.
-    contextItems.push_back(desktopNoOverlap ? "Prevent Overlap: On" : "Prevent Overlap: Off");
+    contextItems.push_back(i18n::tr(desktopNoOverlap ? "Prevent Overlap: On"
+                                                      : "Prevent Overlap: Off"));
 
     const int itemH = 32;
     const int width = 210;
@@ -2607,6 +2700,18 @@ void Manager::openDesktopMenu(int x, int y) {
 void Manager::toggleDesktopNoOverlap() {
     desktopNoOverlap = !desktopNoOverlap;
     saveDesktopNoOverlap(desktopNoOverlap);
+    layoutDesktopIcons();
+    dirty = true;
+}
+
+// Alphabetises the desktop and drops hand placements, so the automatic grid
+// lays the icons out in name order again. The scan already returns names in
+// order; the explicit sort keeps that true if the list was reordered elsewhere.
+void Manager::sortDesktop() {
+    std::sort(desktopItems.begin(), desktopItems.end(),
+              [](const DesktopItem& a, const DesktopItem& b) { return a.name < b.name; });
+    desktopIconPlacement.clear();
+    saveDesktopIconPlacement(desktopIconPlacement);
     layoutDesktopIcons();
     dirty = true;
 }

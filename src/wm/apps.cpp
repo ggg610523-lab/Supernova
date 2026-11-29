@@ -1,5 +1,7 @@
 #include "apps.h"
 
+#include "i18n.h"
+
 #include "theme.h"
 #include "util.h"
 
@@ -35,6 +37,20 @@ std::string trim(const std::string& s) {
     while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
     while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
     return s.substr(a, b - a);
+}
+
+// Locale suffixes to look for in .desktop keys (Name[zh_CN], GenericName[fr],
+// ...), best first. English is the unlocalized field, so it needs none.
+std::vector<std::string> localeSuffixes() {
+    switch (i18n::current()) {
+        case i18n::Lang::Spanish: return {"es_ES", "es"};
+        case i18n::Lang::French: return {"fr_FR", "fr"};
+        case i18n::Lang::German: return {"de_DE", "de"};
+        case i18n::Lang::Portuguese: return {"pt_BR", "pt"};
+        case i18n::Lang::Russian: return {"ru_RU", "ru"};
+        case i18n::Lang::Chinese: return {"zh_CN", "zh_Hans", "zh"};
+        default: return {};
+    }
 }
 
 // Exec= lines may contain field codes (%f, %U, %i ...) which are meaningless
@@ -88,6 +104,11 @@ bool parseDesktopFile(const std::string& path, AppEntry* out) {
     bool inEntry = false;
     std::string line;
     std::string comment;
+    // Localized copies of the human-readable fields, with the winning suffix's
+    // rank, so Name[zh_CN] beats Name[zh_Hans] beats Name[zh].
+    const std::vector<std::string> locales = localeSuffixes();
+    std::string localName, localGeneric, localComment;
+    int nameRank = 9999, genericRank = 9999, commentRank = 9999;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         const std::string t = trim(line);
@@ -102,8 +123,33 @@ bool parseDesktopFile(const std::string& path, AppEntry* out) {
         const size_t eq = t.find('=');
         if (eq == std::string::npos) continue;
         const std::string key = t.substr(0, eq);
-        // Skip localised keys such as Name[de].
-        if (key.find('[') != std::string::npos) continue;
+        const size_t bracket = key.find('[');
+        if (bracket != std::string::npos) {
+            const size_t close = key.find(']', bracket);
+            if (close == std::string::npos) continue;
+            const std::string base = key.substr(0, bracket);
+            const std::string suffix = key.substr(bracket + 1, close - bracket - 1);
+            int rank = -1;
+            for (size_t i = 0; i < locales.size(); ++i) {
+                if (suffix == locales[i]) {
+                    rank = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (rank < 0) continue;  // a language this UI is not showing
+            const std::string val = trim(t.substr(eq + 1));
+            if (base == "Name" && rank < nameRank) {
+                localName = val;
+                nameRank = rank;
+            } else if (base == "GenericName" && rank < genericRank) {
+                localGeneric = val;
+                genericRank = rank;
+            } else if (base == "Comment" && rank < commentRank) {
+                localComment = val;
+                commentRank = rank;
+            }
+            continue;
+        }
         const std::string val = trim(t.substr(eq + 1));
 
         if (key == "Name") e.app.name = val;
@@ -119,6 +165,9 @@ bool parseDesktopFile(const std::string& path, AppEntry* out) {
     }
 
     if (!e.typeApplication || e.hidden || e.noDisplay) return false;
+    if (nameRank < 9999 && !localName.empty()) e.app.name = localName;
+    if (genericRank < 9999) e.app.generic = localGeneric;
+    if (commentRank < 9999) comment = localComment;
     if (e.app.name.empty() || e.app.exec.empty()) return false;
 
     if (!e.app.generic.empty()) e.app.generic += ' ';
@@ -490,7 +539,7 @@ std::vector<AppEntry> scanApps() {
     // after the scan and then sorted in with everything else. Its sentinel Exec is
     // intercepted by the shell before any process could be forked.
     AppEntry settings;
-    settings.name = "Settings";
+    settings.name = i18n::tr("Settings");
     settings.exec = kSettingsExec;
     settings.generic =
         "win11wm supernova shell system preferences appearance display wallpaper";
@@ -498,9 +547,59 @@ std::vector<AppEntry> scanApps() {
     settings.wmClass = "win11wm-settings";
     settings.searchKey = lower(settings.name + " " + settings.generic);
     apps.push_back(settings);
+
+    AppEntry legacy;
+    legacy.name = i18n::tr("Legacy Settings");
+    legacy.exec = kLegacySettingsExec;
+    legacy.generic = "legacy internal settings shell fallback";
+    legacy.icon = "preferences-system";
+    legacy.wmClass = "win11wm-settings-legacy";
+    legacy.searchKey = lower(legacy.name + " " + legacy.generic);
+    apps.push_back(legacy);
     std::sort(apps.begin(), apps.end(),
               [](const AppEntry& a, const AppEntry& b) { return a.name < b.name; });
     return apps;
+}
+
+namespace {
+
+bool pathIsDirectory(const std::string& path) {
+    struct stat st;
+    return !path.empty() && stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+std::string shellQuotePath(const std::string& value) {
+    std::string out = "'";
+    for (char ch : value) {
+        if (ch == '\'') out += "'\\''";
+        else out += ch;
+    }
+    out += "'";
+    return out;
+}
+
+std::string quoteProgram(const std::string& program) {
+    return program.find_first_of(" '\"") == std::string::npos ? program : shellQuotePath(program);
+}
+
+/// The bundled File Explorer: an explicit override wins, then the per-user
+/// install, then whatever "explorer" resolves to on PATH.
+std::string fileManagerProgram() {
+    if (const char* env = std::getenv("WIN11WM_FILE_MANAGER"); env && *env) return env;
+    if (const char* home = std::getenv("HOME")) {
+        const std::string local = std::string(home) + "/.local/bin/explorer";
+        if (access(local.c_str(), X_OK) == 0) return local;
+    }
+    return "explorer";
+}
+
+}  // namespace
+
+std::string openPathCommand(const std::string& path) {
+    // The shell ships its own file manager, so folders never depend on the
+    // session's MIME defaults; files still open in whatever handles them.
+    if (pathIsDirectory(path)) return quoteProgram(fileManagerProgram()) + " " + shellQuotePath(path);
+    return "xdg-open " + shellQuotePath(path);
 }
 
 void launchApp(const std::string& exec) {
@@ -521,6 +620,15 @@ void launchApp(const std::string& exec) {
         // such as Firefox abort at start-up. Give the app the defaults back.
         std::signal(SIGCHLD, SIG_DFL);
         std::signal(SIGPIPE, SIG_DFL);
+        // Launch into *this* shell, not the host session it may be running inside: an X11 shell
+        // nested on Wayland must not hand its clients the host's WAYLAND_DISPLAY, and a Wayland
+        // compositor nested in a session must not hand them its host DISPLAY.
+#ifdef WIN11WM_WAYLAND
+        unsetenv("DISPLAY");
+#else
+        unsetenv("WAYLAND_DISPLAY");
+        unsetenv("SDL_VIDEODRIVER");
+#endif
         execl("/bin/sh", "sh", "-c", exec.c_str(), static_cast<char*>(nullptr));
         _exit(127);
     }
@@ -622,7 +730,7 @@ std::string layoutField(const std::string& s) {
 
 // The saved form of one app: a full snapshot of the entry, so a folder keeps
 // working -- and keeps its icon -- even if the .desktop file it came from is
-// gone. exec non-empty means "run this", empty means "hand path to xdg-open".
+// gone. exec non-empty means "run this", empty means "hand path to openPathCommand".
 std::string layoutRecord(const char* kind, const TabletEntry& e) {
     std::ostringstream t;
     t << kind << '\t' << layoutField(e.name) << '\t' << layoutField(e.exec) << '\t'
@@ -1272,6 +1380,116 @@ bool saveDesktopNoOverlap(bool on) {
     }
     log("saved desktop no-overlap %d to %s", on ? 1 : 0, path.c_str());
     return true;
+}
+
+bool loadLiquidGlass() {
+    const std::string path = configFile("liquid-glass");
+    if (path.empty()) return true;
+    std::ifstream in(path);
+    int v = 1;
+    if (!(in >> v)) return true;
+    return v != 0;
+}
+
+bool saveLiquidGlass(bool on) {
+    const std::string path = configFile("liquid-glass");
+    if (path.empty()) {
+        log("cannot save the liquid glass option: no XDG_CONFIG_HOME or HOME");
+        return false;
+    }
+    if (!writeFileAtomicImpl(path, std::string(on ? "1\n" : "0\n"))) {
+        log("cannot write the liquid glass option to %s", path.c_str());
+        return false;
+    }
+    log("saved liquid glass %d to %s", on ? 1 : 0, path.c_str());
+    return true;
+}
+
+GlassSettings loadGlassSettings() {
+    GlassSettings out;
+    const std::string path = configFile("glass-settings");
+    if (path.empty()) return out;
+    std::ifstream in(path);
+    if (!in) return out;
+    GlassSettings loaded;
+    if (in >> loaded.blur >> loaded.refraction >> loaded.chromAberration >>
+            loaded.edgeHighlight >> loaded.specular >> loaded.fresnel >> loaded.zRadius >>
+            loaded.brightness >> loaded.saturation >> loaded.shadowOpacity) {
+        const auto clamp01 = [](float v) { return std::clamp(v, 0.0f, 1.0f); };
+        out.blur = clamp01(loaded.blur);
+        out.refraction = clamp01(loaded.refraction);
+        out.chromAberration = clamp01(loaded.chromAberration);
+        out.edgeHighlight = clamp01(loaded.edgeHighlight);
+        out.specular = clamp01(loaded.specular);
+        out.fresnel = clamp01(loaded.fresnel);
+        out.zRadius = std::clamp(loaded.zRadius, 0.0f, 100.0f);
+        out.brightness = std::clamp(loaded.brightness, -0.5f, 0.5f);
+        out.saturation = std::clamp(loaded.saturation, -1.0f, 1.0f);
+        out.shadowOpacity = clamp01(loaded.shadowOpacity);
+    }
+    return out;
+}
+
+bool saveGlassSettings(const GlassSettings& settings) {
+    const std::string path = configFile("glass-settings");
+    if (path.empty()) {
+        log("cannot save the liquid glass settings: no XDG_CONFIG_HOME or HOME");
+        return false;
+    }
+    std::ostringstream text;
+    text << "# win11wm liquid glass: blur refraction chromAberration edgeHighlight "
+            "specular fresnel zRadius brightness saturation shadowOpacity\n"
+         << settings.blur << ' ' << settings.refraction << ' ' << settings.chromAberration
+         << ' ' << settings.edgeHighlight << ' ' << settings.specular << ' '
+         << settings.fresnel << ' ' << settings.zRadius << ' ' << settings.brightness << ' '
+         << settings.saturation << ' ' << settings.shadowOpacity << '\n';
+    if (!writeFileAtomicImpl(path, text.str())) {
+        log("cannot write the liquid glass settings to %s", path.c_str());
+        return false;
+    }
+    log("saved liquid glass settings to %s", path.c_str());
+    return true;
+}
+
+std::string widgetGalleryAppPath() {
+    if (const char* env = std::getenv("SUPERNOVA_WIDGET_GALLERY_APP")) {
+        if (env[0] != '\0' && access(env, X_OK) == 0) return env;
+    }
+    char exe[4096];
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        std::string path(exe);
+        const size_t slash = path.find_last_of('/');
+        if (slash != std::string::npos) {
+            path.resize(slash + 1);
+            const std::string beside = path + "widget-gallery";
+            if (access(beside.c_str(), X_OK) == 0) return beside;
+            // In a development build the gallery keeps its app subdirectory.
+            const std::string nested = path + "apps/widget_gallery/widget-gallery";
+            if (access(nested.c_str(), X_OK) == 0) return nested;
+        }
+    }
+    return {};
+}
+
+std::string settingsAppPath() {
+    if (const char* env = std::getenv("SUPERNOVA_SETTINGS_APP")) {
+        if (env[0] != '\0' && access(env, X_OK) == 0) return env;
+    }
+    char exe[4096];
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        std::string path(exe);
+        const size_t slash = path.find_last_of('/');
+        if (slash != std::string::npos) {
+            path.resize(slash + 1);
+            path += "supernova-settings";
+            if (access(path.c_str(), X_OK) == 0) return path;
+        }
+    }
+    return {};
 }
 
 }  // namespace wm

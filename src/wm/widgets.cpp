@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <dirent.h>
 #include <fstream>
 #include <string>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -391,20 +393,17 @@ void Manager::initTabletWidgets() {
         dirty = true;
         return;
     }
-    // A first phone session opens on a clock over the weather, which is what a
-    // One UI home screen shows before the user rearranges anything. Every size
-    // is derived from the width, so a small phone still fits the cards and a
-    // wide one does not leave them stranded in a corner.
-    const int margin = metrics::kWidgetPad;
-    const int wide = std::max(metrics::kWidgetMin, screenW - 2 * margin);
-    const int square = std::clamp((wide - 12) / 2, 120, wide);
-    const int medH = std::clamp(wide * 2 / 5, 110, 200);
-    int y = tabletStatusRect.bottom() + 8;
-    // The cards live on the same single page as the first icons, stacked down
-    // from the status bar; the grid reflows underneath the stack.
-    widgets.push_back(Widget{WidgetKind::Clock, Rect{margin, y, square, square}, 0});
-    widgets.push_back(
-        Widget{WidgetKind::Weather, Rect{margin, y + square + 12, wide, medH}, 0});
+    // A first tablet session opens on the iPadOS default pair: a small clock
+    // card beside a medium weather card, both on the first page and inset from
+    // the 20pt home-screen margin. The grid reflows underneath them.
+    const int margin = metrics::kTabletMargin;
+    const int top = tabletStatusRect.bottom() + 8;
+    const int small = metrics::kIpadWidgetSmall;
+    const int medW = metrics::kIpadWidgetMediumW;
+    const int medH = metrics::kIpadWidgetMediumH;
+    widgets.push_back(Widget{WidgetKind::Clock, Rect{margin, top, small, small}, 0});
+    widgets.push_back(Widget{WidgetKind::Weather,
+                             Rect{margin + small + metrics::kIpadWidgetGap, top, medW, medH}, 0});
     layoutTabletWidgets();
     refreshBattery(true);
     refreshWeather(true);
@@ -435,25 +434,22 @@ void Manager::layoutTabletWidgets() {
 void Manager::addWidget(WidgetKind kind) {
     int w = metrics::kWidgetClock, h = metrics::kWidgetClock;
     if (tabletMode) {
-        // The phone fits one card per column and stacks them down the page, so a
-        // new card is a column wide rather than the desktop's monitor-sized
-        // footprint -- which would not even fit across a 412px screen.
-        const int wide = std::max(metrics::kWidgetMin, screenW - 2 * metrics::kWidgetPad);
-        const int medH = std::clamp(wide * 2 / 5, 110, 200);
+        // iPadOS widget footprints, in points. A new card is a medium panel
+        // unless its content asks for a different shape.
         switch (kind) {
             case WidgetKind::Clock:
-                w = h = std::clamp((wide - 12) / 2, 120, wide);
+                w = h = metrics::kIpadWidgetSmall;
                 break;
             case WidgetKind::Calendar:
-                w = wide;
-                h = std::clamp(wide, 180, 340);
+                w = metrics::kIpadWidgetLargeW;
+                h = metrics::kIpadWidgetLargeH;
                 break;
             case WidgetKind::SmartApps:
-                w = h = metrics::kSmartMin * metrics::kSmartCell;
+                w = h = metrics::kSmartMin * metrics::kSmartCell * 2;
                 break;
             default:
-                w = wide;
-                h = medH;
+                w = metrics::kIpadWidgetMediumW;
+                h = metrics::kIpadWidgetMediumH;
                 break;
         }
     } else {
@@ -483,9 +479,9 @@ void Manager::addWidget(WidgetKind kind) {
                 break;
         }
     }
-    const int bottom = tabletMode ? (tabletDockRect.empty() ? screenH - 46 : tabletDockRect.y - 6)
+    const int bottom = tabletMode ? (tabletDockRect.empty() ? screenH - 40 : tabletDockRect.y - 12)
                                   : screenH - metrics::taskbarH;
-    const int top = tabletMode ? tabletStatusRect.bottom() + 4 : metrics::kWidgetPad;
+    const int top = tabletMode ? tabletStatusRect.bottom() + 8 : metrics::kWidgetPad;
     // The tablet home screen keeps its cards on one page and stacks them down it
     // the way the icon grid stacks: a new card goes under the last one, centred
     // on the screen, and the icons reflow below the stack. The desktop still uses
@@ -495,12 +491,14 @@ void Manager::addWidget(WidgetKind kind) {
     // left rather than in the right-hand widget column; the other cards keep the
     // monitor-sized cascade on the right, where they have always been.
     const bool smart = kind == WidgetKind::SmartApps;
-    int x = tabletMode ? (screenW - w) / 2
+    int x = tabletMode ? metrics::kTabletMargin
                        : (smart ? metrics::kWidgetPad : screenW - w - metrics::kWidgetPad);
     int y = top;
     if (tabletMode) {
+        // iPad home screens left-align cards on the 20pt margin and stack them
+        // down the page with the same gutter the widget grid uses.
         for (const Widget& o : widgets)
-            y = std::max(y, o.rect.bottom() + metrics::kWidgetPad);
+            y = std::max(y, o.rect.bottom() + metrics::kIpadWidgetGap);
     } else {
         // Cascade down/left past the cards already on screen.
         for (int guard = 0; guard < 64; ++guard) {
@@ -546,6 +544,77 @@ void Manager::addWidget(WidgetKind kind) {
     else if (kind == WidgetKind::Weather) refreshWeather(true);
     if (tabletMode) layoutTabletHome();
     else layoutDesktopIcons();
+    dirty = true;
+}
+
+// A card dragged out of the gallery is placed where the user let it go rather
+// than in the automatic cascade, so the drop point is the card's centre.
+void Manager::addWidgetAt(WidgetKind kind, int x, int y) {
+    addWidget(kind);
+    if (widgets.empty()) return;
+    Widget& w = widgets.back();
+    const int bottom = tabletMode ? (tabletDockRect.empty() ? screenH - 40 : tabletDockRect.y - 12)
+                                  : screenH - metrics::taskbarH;
+    const int top = tabletMode ? tabletStatusRect.bottom() + 8 : metrics::kWidgetPad;
+    w.rect.x = std::clamp(x - w.rect.w / 2, 0, std::max(0, screenW - w.rect.w));
+    w.rect.y = std::clamp(y - w.rect.h / 2, top, std::max(top, bottom - w.rect.h));
+    if (tabletMode) {
+        w.page = 0;
+        layoutTabletHome();
+        saveTabletWidgets(widgets);
+    } else {
+        layoutDesktopIcons();
+        saveWidgets(widgets);
+    }
+    dirty = true;
+}
+
+bool widgetKindFromName(const std::string& kind, WidgetKind& out) {
+    if (kind == "clock") out = WidgetKind::Clock;
+    else if (kind == "battery") out = WidgetKind::Battery;
+    else if (kind == "calendar") out = WidgetKind::Calendar;
+    else if (kind == "weather") out = WidgetKind::Weather;
+    else if (kind == "digitalclock") out = WidgetKind::DigitalClock;
+    else if (kind == "smartapps") out = WidgetKind::SmartApps;
+    else return false;
+    return true;
+}
+
+// The gallery and the shell do not share a process, so the drop arrives as one
+// small file: `<kind> <x> <y>` in the shell's config directory. It is read on
+// every wake and removed before use, so a stale request can never re-add a card.
+void Manager::checkWidgetDropRequest() {
+    const std::string path = configPath("widget-drop");
+    if (path.empty()) return;
+    std::ifstream in(path);
+    if (!in) return;
+    std::string kind;
+    int x = 0, y = 0;
+    in >> kind >> x >> y;
+    in.close();
+    ::unlink(path.c_str());
+    WidgetKind k;
+    if (!widgetKindFromName(kind, k)) return;
+    addWidgetAt(k, x, y);
+    saveDesktopLayout();
+}
+
+// The Mayonnaise gallery lives next to the shell when installed as a package,
+// and in the build tree during development; PATH covers a system install.
+void Manager::openWidgetGallery() {
+    if (tabletMode) return;
+    // Remember the click that asked for the sheet: the window pops out of it.
+    galleryAnchor = Point{pointerX, pointerY};
+    closeOverlays();
+    std::string app = widgetGalleryAppPath();
+    if (app.empty()) app = "widget-gallery";
+    std::string quoted = "'";
+    for (char ch : app) {
+        if (ch == '\'') quoted += "'\\''";
+        else quoted += ch;
+    }
+    quoted += "'";
+    launchApp(quoted);
     dirty = true;
 }
 
@@ -753,7 +822,26 @@ void Manager::drawWidgets() {
         // corner grip is what shows when it is hot.
         const bool bare = w.kind == WidgetKind::DigitalClock;
         if (!bare) {
-            gradientPanel(comp, w.rect, radius, top, bottom);
+            if (liquidGlass) {
+                // Literal FS_GLASS. The widget's own colour is disabled here:
+                // the glass shows the wallpaper, not a tinted panel.
+                LiquidGlassParams gp;
+                gp.blurAmount = glass.blur;
+                gp.refraction = glass.refraction;
+                gp.chromAberration = glass.chromAberration;
+                gp.edgeHighlight = glass.edgeHighlight;
+                gp.specular = glass.specular;
+                gp.fresnel = glass.fresnel;
+                gp.zRadius = glass.zRadius;
+                gp.brightness = glass.brightness;
+                gp.saturation = glass.saturation;
+                gp.cornerRadius = radius;
+                gp.opacity = 1.0f;
+                gp.shadowOpacity = glass.shadowOpacity;
+                comp.drawLiquidGlass(w.rect, gp);
+            } else {
+                gradientPanel(comp, w.rect, radius, top, bottom);
+            }
             if (hv > 0.001) comp.drawRect(w.rect, radius, theme::kWidgetHover, float(hv));
         }
         switch (w.kind) {

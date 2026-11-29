@@ -11,6 +11,8 @@
 // which is why every X11 program keeps working.
 #pragma once
 
+#include <csignal>
+
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
@@ -26,6 +28,7 @@
 
 #include "apps.h"
 #include "compositor.h"
+#include "i18n.h"
 #include "icons.h"
 #include "lockscreen.h"
 #include "motion.h"
@@ -261,6 +264,8 @@ public:
     Manager& operator=(const Manager&) = delete;
 
     int run(const Options& options);
+    void requestSettingsReload() { settingsReloadRequested = 1; }
+    void reloadSettingsFromDisk();
     // Signal safe: the handlers in main() only set this flag and poll() returns
     // with EINTR, so the loop unwinds through its normal shutdown path.
     void stop() { running = false; }
@@ -523,6 +528,7 @@ private:
 
     // ---- desktop icons (draw.cpp / input.cpp)
     void layoutDesktopIcons();
+    void sortDesktop();
     // Eases every icon's shown cell toward its target cell, so the grid reads
     // like macOS' spring reflow when a widget is placed, removed or dragged.
     void animateDesktopIconReflow(double dtMs);
@@ -607,6 +613,14 @@ private:
     void updateWidgetDrag(int x, int y);
     void endWidgetDrag();
     void addWidget(WidgetKind kind);
+    // Adds a card of `kind` centred on a screen point: how a widget dragged out
+    // of the gallery lands where the user let it go.
+    void addWidgetAt(WidgetKind kind, int x, int y);
+    // The gallery hands a drop over through ~/.config/win11wm/widget-drop; this
+    // consumes it on the shell's next wake.
+    void checkWidgetDropRequest();
+    // Launches the Mayonnaise widget gallery (apps/widget_gallery).
+    void openWidgetGallery();
     void removeWidget(int index);
 
     // ---- Smart Apps folder widget (smartapps.cpp)
@@ -668,6 +682,9 @@ private:
     void setTabletMode(bool on);       // starts the splash transition
     void applyTabletMode();            // swap, at the splash midpoint
     void buildTabletEntries();         // the ordered home/dock lists, once
+    void ensureTabletExplorer();       // Mayo Explorer is pinned in the tablet dock
+    bool tabletAppOnScreen() const;    // a tablet app is the visible surface
+    bool tabletHomeHiddenByApp() const;  // a settled app covers the home screen
     int tabletDockCapacity() const;   // icons the dock row has room for
     void layoutTabletDockPicker();     // the picker's sheet, tiles and page dots
     void openTabletDockPicker();       // fill it with everything not in the dock
@@ -815,6 +832,17 @@ private:
     std::unique_ptr<LockScreen> lockScreen;
 
     std::vector<std::unique_ptr<Client>> clients;  // bottom .. top
+    // Apps close their own windows by unmapping and destroying them, which
+    // would remove the texture before a close animation could play. The last
+    // frame is kept here for a few hundred milliseconds and faded out.
+    struct ClosingGhost {
+        WindowTex tex;
+        Rect frame;
+        double start = 0.0;
+        int ms = 180;
+        float from = 1.0f;  // opacity the window had when it went away
+    };
+    std::vector<ClosingGhost> closingGhosts;
     Client* focused = nullptr;
     bool showingDesktop = false;
 
@@ -850,6 +878,19 @@ private:
     Rect contextRect;
     int contextHover = -1;
     std::vector<std::string> contextItems;
+    // The desktop menu's "Widgets" row opens this submenu in place: the kinds
+    // that can be added, plus the gallery. Kept separate from contextItems so
+    // the flat row indices stay untouched.
+    bool contextSubmenu = false;
+    int contextSubmenuRow = -1;   // index of the Widgets row in contextItems
+    // Where the gallery was asked for, so its sheet can pop out of that point.
+    Point galleryAnchor{-1, -1};
+    Rect contextSubRect;
+    std::vector<Rect> contextSubRows;
+    int contextSubHover = -1;
+    int contextSubRowAt(int x, int y) const;
+    void openContextSubmenu();
+    void applyContextSubAction(int index);
     // The ring menu reuses the context flyout: the same open/close animation,
     // pointer grab, hover wipe and dismiss rules, but with a greeting header
     // over a list of recent apps instead of action strings.
@@ -1007,6 +1048,8 @@ private:
     // so the two can never be read on top of each other. Read from
     // ~/.config/win11wm/desktop-no-overlap and toggled from the desktop menu.
     bool desktopNoOverlap = true;
+    bool liquidGlass = true;          // glass shader on the taskbar and widgets
+    GlassSettings glass;              // tunable liquid-glass shader values
     Point desktopIconGrab;                // pointer offset inside the cell at grab
     Point desktopIconPressPos;            // where the press landed (slop test)
     // One 2D spring per icon (position only): icons settle with a little life
@@ -1207,6 +1250,24 @@ private:
     std::vector<Rect> settingsNavRects;
     std::vector<SettingsRow> settingsRows;
 
+    // ---- language picker
+    // A modal card over either Settings surface that lists every language by
+    // its own name; choosing one applies and saves it immediately.
+    bool languagePicker = false;
+    Rect languagePickerPanel;
+    std::vector<Rect> languagePickerRects;
+    int languagePickerHover = -1;
+    void openLanguagePicker();
+    void closeLanguagePicker();
+    void layoutLanguagePicker();
+    void drawLanguagePicker(float opacity, int slide);
+    bool handleLanguagePickerPress(int x, int y);
+    void updateLanguagePickerHover(int x, int y);
+    void setLanguage(i18n::Lang lang);
+    // Re-derives every string snapshotted at start-up (launcher names, the
+    // Settings window title) after the language changes.
+    void refreshShellLanguage();
+
     // ---- tablet / mobile mode
     bool tabletMode = false;          // the mode the shell has settled into
     double tabletAnim = 0.0;          // 0 = desktop, 1 = tablet
@@ -1390,6 +1451,7 @@ private:
     int tabletFolderPage = 0;       // which nine of its apps are shown
     double tabletFolderAnim = 0.0;  // 0 closed, 1 fully open
     Rect tabletFolderPanel;          // the open folder's rounded sheet
+    Rect tabletFolderFrom;           // the tile it grows out of and shrinks back into
     std::vector<Rect> tabletFolderRects;  // the 3x3 mini cells on this page
     int tabletFolderPageCount = 1;
 
@@ -1469,6 +1531,7 @@ private:
     int framesRendered = 0;
     double lastTick = 0.0;
     bool running = true;
+    volatile std::sig_atomic_t settingsReloadRequested = 0;
     bool dirty = true;
     // --preload-assets is serviced on the first frame, when the context is live.
     bool preloadPending = false;

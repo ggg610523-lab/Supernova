@@ -526,16 +526,21 @@ constexpr int kRingMaxFiles = 4;     // rows the menu can show
 // and Reversal glyph names live beside runRingPower() in manager.cpp.
 constexpr int kRingPowerCount = 4;
 
-// --- tablet / mobile mode (iOS home screen) -------------------------------
-// The status bar is 44pt on an iPhone X (52 here to leave room for the Dynamic
-// Island), the home indicator is the 134x5pt gesture bar, and the dock is a
-// full-width glass pill holding up to five squircles.
-constexpr int kTabletStatusH = 52;
-constexpr int kTabletIcon = 68;         // app icon edge at 100%
-constexpr int kTabletIconMin = 48;
-constexpr int kTabletIconMax = 84;
+// --- tablet / mobile mode (iPadOS home screen) ----------------------------
+// iPadOS: a 24pt status bar, 76pt home icons (83.5pt on iPad Pro), a 134x5pt
+// home indicator, and a 6x5 landscape / 5x6 portrait grid inset 20pt from the
+// screen edges. The dock is a glass pill of 76pt squircles.
+constexpr int kTabletStatusH = 24;
+constexpr int kTabletIcon = 76;         // app icon edge at 100%
+constexpr int kTabletIconMin = 60;
+constexpr int kTabletIconMax = 84;      // 83.5 rounds up
 constexpr int kTabletCellW = 106;       // icon + label cell
 constexpr int kTabletCellH = 108;
+// iPadOS uses six columns in landscape and five in portrait.
+constexpr int kTabletGridColsLandscape = 6;
+constexpr int kTabletGridColsPortrait = 5;
+constexpr int kTabletMargin = 20;       // outer home-screen margin, points
+constexpr int kTabletLabelBand = 40;    // icon bottom -> next row top (label + breathing room)
 
 // One icon edge for both the tablet home screen and the desktop grid. The
 // desktop used to hard-code 48px while tablet mode scaled to the screen, so the
@@ -546,12 +551,11 @@ inline int homeIconEdge(int w, int h) {
     if (edge > kTabletIconMax) edge = kTabletIconMax;
     return edge;
 }
-constexpr int kTabletDockIcon = 62;
-// iOS caps its dock at four icons. HarmonyOS 6 raised its own from four columns
-// to five, and a tablet row has width for more again, so this is a ceiling the
-// screen usually gets to ignore: what the dock really holds is however many
-// icons fit across it at the current size (see tabletDockCapacity()).
-constexpr int kTabletDockMax = 6;
+constexpr int kTabletDockIcon = 76;
+// iPadOS caps its dock at four icons on older models but the current iPad dock
+// holds up to 16; the row is really however many icons fit across it, so this is
+// just a ceiling the screen usually gets to ignore (see tabletDockCapacity()).
+constexpr int kTabletDockMax = 8;
 // The quick actions sheet: the menu a still long press opens on an icon. Sized as a
 // share of the screen so it reads the same on a phone-sized panel and a desktop.
 constexpr int kTabletMenuWidthPct = 42;
@@ -587,11 +591,11 @@ constexpr int kTabletLongPressMs = 450;  // hold this long to rearrange
 // open sheet, exactly as iOS lays one out.
 constexpr int kTabletFolderPerPage = 9;
 constexpr int kTabletFolderMiniMax = 72;
-constexpr int kTabletHomeBarW = 144;    // the iPhone X home indicator
+constexpr int kTabletHomeBarW = 134;    // the iPad home indicator
 constexpr int kTabletHomeBarH = 5;
 // The band along the bottom edge kept clear of app windows, so a tap on the
 // home indicator reaches the shell instead of the app covering the screen.
-constexpr int kTabletHomeBarZone = 30;
+constexpr int kTabletHomeBarZone = 52;  // nav bar + iPad home indicator
 constexpr int kTabletSplashMs = 1100;   // full splash transition
 // The corner factor of a home-screen squircle, shared by the drawn icons and
 // the iOS 26 zoom transition so a window's corners match the icon it grows from.
@@ -613,21 +617,35 @@ constexpr int kTabletWidgetGap = 18;     // pill -> first icon row
 constexpr int kTabletWidgetPadY = 14;    // status bar -> pill
 constexpr int kTabletSearchH = 48;       // apps-screen search bar height
 constexpr int kTabletSearchRadius = 24;  // its corner radius
-constexpr int kTabletAppLabelPx = 13;    // icon label, as the reference sets it
+constexpr int kTabletAppLabelPx = 11;    // iPadOS home-screen icon label
 
-// --- desktop widgets (iOS 26) ---------------------------------------------
-constexpr int kWidgetRadius = 34;      // squircle corner at the small size
+// --- iPadOS home-screen widget footprints --------------------------------
+// iPad Pro 11-inch, in points: small 155x155, medium 342x155, large 342x342,
+// extra large 716x342. The tablet widget layout uses these directly; the
+// desktop keeps the macOS sizes below.
+constexpr int kIpadWidgetSmall = 155;
+constexpr int kIpadWidgetMediumW = 342;
+constexpr int kIpadWidgetMediumH = 155;
+constexpr int kIpadWidgetLargeW = 342;
+constexpr int kIpadWidgetLargeH = 342;
+constexpr int kIpadWidgetXLargeW = 716;
+constexpr int kIpadWidgetXLargeH = 342;
+constexpr int kIpadWidgetGap = 16;
+
+// --- desktop widgets (macOS Sonoma) --------------------------------------
+// Small 170x170, medium 364x170, large 364x382.
+constexpr int kWidgetRadius = 28;      // squircle corner at the small size
 constexpr int kWidgetMin = 110;        // floor when the user shrinks one
 constexpr int kWidgetGrip = 22;        // bottom-right resize handle (hit box)
-constexpr int kWidgetClock = 168;      // small square widget edge
-constexpr int kWidgetBatteryW = 344;   // medium widget
-constexpr int kWidgetBatteryH = 168;
-constexpr int kWidgetCalendarW = 344;  // month grid needs the width
-constexpr int kWidgetCalendarH = 232;
-constexpr int kWidgetWeatherW = 344;   // matches the battery's medium footprint
-constexpr int kWidgetWeatherH = 168;
-constexpr int kWidgetDigitalW = 344;   // wide enough for a huge HH:MM
-constexpr int kWidgetDigitalH = 168;
+constexpr int kWidgetClock = 170;      // small square widget edge
+constexpr int kWidgetBatteryW = 364;   // medium widget
+constexpr int kWidgetBatteryH = 170;
+constexpr int kWidgetCalendarW = 364;  // month grid needs the width
+constexpr int kWidgetCalendarH = 382;  // macOS large footprint
+constexpr int kWidgetWeatherW = 364;   // matches the battery's medium footprint
+constexpr int kWidgetWeatherH = 170;
+constexpr int kWidgetDigitalW = 364;   // wide enough for a huge HH:MM
+constexpr int kWidgetDigitalH = 170;
 constexpr int kWidgetPad = 16;         // widget origin inset
 
 // --- Smart Apps folder widget ---------------------------------------------

@@ -9,6 +9,7 @@
 // context, which for us is the single WM thread that also runs the event loop.
 #pragma once
 
+#include <cstdint>
 #include <deque>
 #include <string>
 #include <unordered_map>
@@ -92,15 +93,32 @@ private:
     };
 
     void* faceFor(int px, Weight w);          // FT_Face (size already set)
-    void layout(const std::string& utf8, void* face, int* outW, int* outH);
-    void rasterise(const std::string& utf8, void* face, TextTex* out, int width, int height);
-    void drawIntoBuffer(const std::string& utf8, void* face, std::vector<unsigned char>& buf,
-                        int bufW, int bufH, int ox, int oy);
+    // CJK fallback face for a weight, sized to `px`; null when none is loaded.
+    void* fallbackFor(Weight w, int px);
+    // The primary face for `cp`, or the fallback face when the primary one has
+    // no glyph for it. Both are FT_Face pointers with the pixel size set.
+    void* glyphFace(void* primary, uint32_t cp, int px, Weight w);
+    bool stringUsesFallback(void* primary, const std::string& utf8, int px, Weight w);
+    // Resolves a Han-capable face through fontconfig; false when the system has
+    // none, in which case Chinese text falls back to the primary face's .notdef.
+    bool loadFallback(void* lib);
+    void layout(const std::string& utf8, void* face, int px, Weight w, int* outW, int* outH);
+    void rasterise(const std::string& utf8, void* face, int px, Weight w, TextTex* out,
+                   int width, int height);
+    void drawIntoBuffer(const std::string& utf8, void* face, int px, Weight w,
+                        std::vector<unsigned char>& buf, int bufW, int bufH, int ox, int oy);
     void evictLocked();
 
     void* lib_ = nullptr;
     void* faces_[3] = {nullptr, nullptr, nullptr};  // Regular, Medium, Bold
     int facePx_[3] = {0, 0, 0};
+    // Han fallback, also in three weights: an installed Roboto CJK build, or the
+    // official Roboto companion (Noto Sans SC / Noto Sans CJK SC). Only consulted
+    // for codepoints the primary face lacks, so Latin and Cyrillic keep Roboto's
+    // proportions while Chinese renders in a face that actually has the glyphs.
+    void* fallbackFaces_[3] = {nullptr, nullptr, nullptr};
+    int fallbackPx_[3] = {0, 0, 0};
+    std::string fallbackFamily_;
     // Optical size axis of a variable font; absent for static faces.
     bool hasOpsz_[3] = {false, false, false};
     double opszMin_[3] = {0.0, 0.0, 0.0};

@@ -72,6 +72,38 @@ bool resolveFamily(const char* family, int fcWeight, std::string* file, int* ind
     return ok;
 }
 
+// A face that covers Simplified Chinese, for glyphs the primary UI face lacks.
+// `lang` lets fontconfig's charset filtering pick a Han font instead of just
+// honouring the family name, so Noto CJK, Source Han, WenQuanYi and friends all
+// work without the shell knowing which one is installed.
+bool resolveLangFace(const char* lang, int fcWeight, std::string* file, int* index) {
+    FcPattern* pat = FcPatternCreate();
+    if (!pat) return false;
+    FcPatternAddString(pat, FC_LANG, reinterpret_cast<const FcChar8*>(lang));
+    FcPatternAddString(pat, FC_FAMILY, reinterpret_cast<const FcChar8*>("sans-serif"));
+    FcPatternAddInteger(pat, FC_WEIGHT, fcWeight);
+    FcConfigSubstitute(nullptr, pat, FcMatchPattern);
+    FcDefaultSubstitute(pat);
+
+    FcResult result = FcResultNoMatch;
+    FcPattern* match = FcFontMatch(nullptr, pat, &result);
+    FcPatternDestroy(pat);
+    if (!match) return false;
+
+    FcChar8* path = nullptr;
+    int idx = 0;
+    const bool ok = result != FcResultNoMatch &&
+                    FcPatternGetString(match, FC_FILE, 0, &path) == FcResultMatch &&
+                    path != nullptr &&
+                    FcPatternGetInteger(match, FC_INDEX, 0, &idx) == FcResultMatch;
+    if (ok) {
+        *file = reinterpret_cast<const char*>(path);
+        *index = idx;
+    }
+    FcPatternDestroy(match);
+    return ok;
+}
+
 // Decode the codepoint at `*i` and advance `*i` past it.
 uint32_t nextCodepoint(const std::string& s, size_t* i) {
     const size_t n = s.size();
@@ -208,7 +240,9 @@ bool Text::init(const std::string& fontDir) {
             bundled_ = true;
             for (int i = 0; i < 3; ++i) facePx_[i] = 0;
             ready_ = true;
+            loadFallback(lib);
             log("font: Roboto (variable, bundled)");
+            if (fallbackFaces_[0]) log("font: CJK fallback \"%s\"", fallbackFamily_.c_str());
             return true;
         }
         // 1b. The same file as a plain static face (no variable axes). This is
@@ -221,7 +255,9 @@ bool Text::init(const std::string& fontDir) {
             synthBold_ = true;
             for (int i = 0; i < 3; ++i) facePx_[i] = 0;
             ready_ = true;
+            loadFallback(lib);
             log("font: Roboto (static, bundled; bold synthesized)");
+            if (fallbackFaces_[0]) log("font: CJK fallback \"%s\"", fallbackFamily_.c_str());
             return true;
         }
         // 2. Static per-weight instances from the same family.
@@ -230,7 +266,9 @@ bool Text::init(const std::string& fontDir) {
             bundled_ = true;
             for (int i = 0; i < 3; ++i) facePx_[i] = 0;
             ready_ = true;
+            loadFallback(lib);
             log("font: Roboto (static instances, bundled)");
+            if (fallbackFaces_[0]) log("font: CJK fallback \"%s\"", fallbackFamily_.c_str());
             return true;
         }
         log("warning: bundled font not usable in %s; falling back to system faces",
@@ -264,7 +302,60 @@ bool Text::init(const std::string& fontDir) {
         return false;
     }
     ready_ = true;
+    loadFallback(lib);
     log("font: \"%s\"%s", family_.c_str(), bundled_ ? " (bundled)" : "");
+    if (fallbackFaces_[0]) log("font: CJK fallback \"%s\"", fallbackFamily_.c_str());
+    return true;
+}
+
+bool Text::loadFallback(void* lib) {
+    FT_Library ft = static_cast<FT_Library>(lib);
+    if (!ft) return false;
+    const int weights[3] = {FC_WEIGHT_REGULAR, FC_WEIGHT_DEMIBOLD, FC_WEIGHT_BOLD};
+    for (int i = 0; i < 3; ++i) {
+        // fontconfig can return a family without Han coverage; reject it rather
+        // than claiming a fallback that still draws tofu. U+8BBE 设 is a common
+        // simplified character and present in every usable CJK face.
+        const auto open = [&](const std::string& file, int index) -> FT_Face {
+            FT_Face f = nullptr;
+            if (file.empty() || FT_New_Face(ft, file.c_str(), index, &f) != 0 || !f) return nullptr;
+            if (FT_Get_Char_Index(f, 0x8BBEu) == 0) {
+                FT_Done_Face(f);
+                return nullptr;
+            }
+            return f;
+        };
+        std::string file;
+        int index = 0;
+        FT_Face face = nullptr;
+        // Roboto has no Han glyphs of its own, but community "Roboto CJK" builds
+        // merge Noto's Chinese into it under the Roboto name. Try those first so
+        // such a variant is used for Han while the bundled Roboto keeps Latin;
+        // then the official Roboto companion (Noto Sans SC / Noto Sans CJK SC),
+        // then the other common Chinese families. Every candidate is validated
+        // for Han coverage below, so a plain Latin Roboto is skipped.
+        for (const char* family : {"Roboto SC", "Roboto CJK SC", "Roboto CJK", "Roboto",
+                                   "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC",
+                                   "Source Han Sans CN", "WenQuanYi Zen Hei",
+                                   "WenQuanYi Micro Hei"}) {
+            if (!resolveFamily(family, weights[i], &file, &index)) continue;
+            if ((face = open(file, index))) break;
+        }
+        if (!face && resolveLangFace("zh-cn", weights[i], &file, &index)) face = open(file, index);
+        if (!face) continue;
+        fallbackFaces_[i] = face;
+        fallbackPx_[i] = 0;
+        if (fallbackFamily_.empty() && face->family_name) fallbackFamily_ = face->family_name;
+    }
+    if (!fallbackFaces_[0]) {
+        for (void*& f : fallbackFaces_) {
+            if (f) FT_Done_Face(static_cast<FT_Face>(f));
+            f = nullptr;
+        }
+        fallbackPx_[0] = fallbackPx_[1] = fallbackPx_[2] = 0;
+        fallbackFamily_.clear();
+        return false;
+    }
     return true;
 }
 
@@ -332,6 +423,12 @@ bool Text::initFromFile(const std::string& path) {
 }
 
 void Text::shutdown() {
+    for (void*& f : fallbackFaces_) {
+        if (f) FT_Done_Face(static_cast<FT_Face>(f));
+        f = nullptr;
+    }
+    fallbackPx_[0] = fallbackPx_[1] = fallbackPx_[2] = 0;
+    fallbackFamily_.clear();
     for (auto& kv : cache_) {
         if (kv.second.tex.tex) {
             GLuint t = static_cast<GLuint>(kv.second.tex.tex);
@@ -395,44 +492,96 @@ int Text::lineHeight(int px) {
     return static_cast<int>(static_cast<FT_Face>(f)->size->metrics.height >> 6);
 }
 
-// Metrics only (no rendering): the pen position after the last glyph is the
-// string width, and the face's `height` is the line height.
-void Text::layout(const std::string& s, void* facePtr, int* outW, int* outH) {
-    FT_Face face = static_cast<FT_Face>(facePtr);
-    int pen = 0;
+void* Text::fallbackFor(Weight w, int px) {
+    int idx = w == Weight::Bold ? 2 : (w == Weight::Medium ? 1 : 0);
+    if (!fallbackFaces_[idx]) idx = 0;
+    FT_Face face = static_cast<FT_Face>(fallbackFaces_[idx]);
+    if (!face) return nullptr;
+    if (fallbackPx_[idx] != px) {
+        if (FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(px)) != 0) return nullptr;
+        fallbackPx_[idx] = px;
+    }
+    return face;
+}
+
+void* Text::glyphFace(void* primaryPtr, uint32_t cp, int px, Weight w) {
+    FT_Face primary = static_cast<FT_Face>(primaryPtr);
+    if (!primary) return nullptr;
+    // The primary face wins whenever it has the glyph, which keeps Latin and
+    // Cyrillic on Roboto and only borrows the CJK face for Han characters.
+    if (FT_Get_Char_Index(primary, cp) != 0) return primary;
+    void* fallback = fallbackFor(w, px);
+    return fallback ? fallback : primary;
+}
+
+bool Text::stringUsesFallback(void* primaryPtr, const std::string& s, int px, Weight w) {
+    FT_Face primary = static_cast<FT_Face>(primaryPtr);
+    if (!primary || !fallbackFaces_[0]) return false;
     for (size_t i = 0; i < s.size();) {
         const uint32_t cp = nextCodepoint(s, &i);
+        if (FT_Get_Char_Index(primary, cp) != 0) continue;
+        if (fallbackFor(w, px)) return true;
+    }
+    return false;
+}
+
+// Metrics only (no rendering): the pen position after the last glyph is the
+// string width, and the face's `height` is the line height.
+void Text::layout(const std::string& s, void* facePtr, int px, Weight w, int* outW, int* outH) {
+    FT_Face face = static_cast<FT_Face>(facePtr);
+    int pen = 0;
+    bool usedFallback = false;
+    for (size_t i = 0; i < s.size();) {
+        const uint32_t cp = nextCodepoint(s, &i);
+        FT_Face glyph = static_cast<FT_Face>(glyphFace(facePtr, cp, px, w));
+        if (!glyph) glyph = face;
         // Same flags as the render pass so measurement and drawing agree on the
         // hinted advances and the texture is never one pixel short.
-        if (FT_Load_Char(face, cp, kLoadFlags) != 0) continue;
+        if (FT_Load_Char(glyph, cp, kLoadFlags) != 0) continue;
         // A static bundled face has no real Bold: thicken its outline so the
         // measured advance matches what rasterise() draws.
-        if (synthBold_ && facePtr == faces_[2]) FT_GlyphSlot_Embolden(face->glyph);
-        pen += static_cast<int>(face->glyph->advance.x >> 6);
+        if (synthBold_ && glyph == faces_[2]) FT_GlyphSlot_Embolden(glyph->glyph);
+        pen += static_cast<int>(glyph->glyph->advance.x >> 6);
+        if (glyph != face) usedFallback = true;
     }
     *outW = pen > 0 ? pen : 0;
-    *outH = static_cast<int>(face->size->metrics.height >> 6);
+    int height = static_cast<int>(face->size->metrics.height >> 6);
+    // A CJK line box is taller than Roboto's; using the taller one keeps the
+    // texture from clipping Han glyphs at the top.
+    if (usedFallback) {
+        if (FT_Face fb = static_cast<FT_Face>(fallbackFor(w, px)))
+            height = std::max(height, static_cast<int>(fb->size->metrics.height >> 6));
+    }
+    *outH = height;
 }
 
 
 // Draw `s` into an existing RGBA coverage buffer at (ox, oy). Shared by the
 // one-string textures and the packed label atlas so both use identical hinting
 // and glyph placement.
-void Text::drawIntoBuffer(const std::string& s, void* facePtr,
+void Text::drawIntoBuffer(const std::string& s, void* facePtr, int px, Weight w,
                           std::vector<unsigned char>& buf, int bufW, int bufH, int ox,
                           int oy) {
     FT_Face face = static_cast<FT_Face>(facePtr);
-    const int baseline = static_cast<int>(face->size->metrics.ascender >> 6);
+    int baseline = static_cast<int>(face->size->metrics.ascender >> 6);
+    // Shared baseline: CJK faces have a taller ascender than Roboto, so strings
+    // that mix scripts sit on the deeper one instead of clipping the Han glyphs.
+    if (stringUsesFallback(facePtr, s, px, w)) {
+        if (FT_Face fb = static_cast<FT_Face>(fallbackFor(w, px)))
+            baseline = std::max(baseline, static_cast<int>(fb->size->metrics.ascender >> 6));
+    }
     int pen = 0;
 
     for (size_t i = 0; i < s.size();) {
         const uint32_t cp = nextCodepoint(s, &i);
-        if (FT_Load_Char(face, cp, kRenderFlags) != 0) continue;
+        FT_Face glyph = static_cast<FT_Face>(glyphFace(facePtr, cp, px, w));
+        if (!glyph) glyph = face;
+        if (FT_Load_Char(glyph, cp, kRenderFlags) != 0) continue;
         // Match layout(): synthesize the missing Bold from the static face.
-        if (synthBold_ && facePtr == faces_[2]) FT_GlyphSlot_Embolden(face->glyph);
-        const FT_Bitmap& bm = face->glyph->bitmap;
-        const int gx = ox + pen + face->glyph->bitmap_left;
-        const int gy = oy + baseline - face->glyph->bitmap_top;
+        if (synthBold_ && glyph == faces_[2]) FT_GlyphSlot_Embolden(glyph->glyph);
+        const FT_Bitmap& bm = glyph->glyph->bitmap;
+        const int gx = ox + pen + glyph->glyph->bitmap_left;
+        const int gy = oy + baseline - glyph->glyph->bitmap_top;
         const int rows = static_cast<int>(bm.rows);
         const int cols = static_cast<int>(bm.width);
 
@@ -461,17 +610,18 @@ void Text::drawIntoBuffer(const std::string& s, void* facePtr,
                 if (cov > buf[o + 3]) buf[o + 3] = cov;
             }
         }
-        pen += static_cast<int>(face->glyph->advance.x >> 6);
+        pen += static_cast<int>(glyph->glyph->advance.x >> 6);
     }
 }
 
 // Render `s` into a tightly packed RGBA bitmap (white + coverage in alpha) and
 // hand it to GL. One texture per cached string, alpha-blended by the shader.
-void Text::rasterise(const std::string& s, void* facePtr, TextTex* out, int width, int height) {
+void Text::rasterise(const std::string& s, void* facePtr, int px, Weight w, TextTex* out,
+                     int width, int height) {
     if (std::getenv("WIN11WM_GLTIMING"))
         std::fprintf(stderr, "[text] rasterise \"%s\" %dx%d\n", s.c_str(), width, height);
     std::vector<unsigned char> buf(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u, 0);
-    drawIntoBuffer(s, facePtr, buf, width, height, 0, 0);
+    drawIntoBuffer(s, facePtr, px, w, buf, width, height, 0, 0);
 
     GLuint tex = 0;
     glGenTextures(1, &tex);
@@ -514,11 +664,11 @@ TextTex Text::get(const std::string& s, int px, Weight w) {
     if (!face) return TextTex{};
 
     int ww = 0, hh = 0;
-    layout(s, face, &ww, &hh);
+    layout(s, face, px, w, &ww, &hh);
     if (ww <= 0 || hh <= 0) return TextTex{};
 
     TextTex out{};
-    rasterise(s, face, &out, ww, hh);
+    rasterise(s, face, px, w, &out, ww, hh);
     if (!out.tex) return out;
 
     if (cache_.size() >= kMaxEntries) evictLocked();
@@ -557,7 +707,7 @@ const TextAtlas& Text::getAtlas(const std::vector<std::string>& strings, int px,
     int x = 1, y = 1, rowH = 0, maxRight = 1;
     for (size_t i = 0; i < strings.size(); ++i) {
         int ww = 0, hh = 0;
-        if (!strings[i].empty()) layout(strings[i], face, &ww, &hh);
+        if (!strings[i].empty()) layout(strings[i], face, px, w, &ww, &hh);
         if (ww <= 0 || hh <= 0) continue;
         if (x > 1 && x + ww + 1 > kMaxAtlasW) {
             x = 1;
@@ -579,7 +729,7 @@ const TextAtlas& Text::getAtlas(const std::vector<std::string>& strings, int px,
     for (size_t i = 0; i < strings.size(); ++i) {
         const Slot& s = slots[i];
         if (s.w <= 0 || s.h <= 0) continue;
-        drawIntoBuffer(strings[i], face, buf, atlasW, atlasH, s.x, s.y);
+        drawIntoBuffer(strings[i], face, px, w, buf, atlasW, atlasH, s.x, s.y);
         TextAtlasEntry& e = atlas_.entries[i];
         e.u0 = float(s.x) / float(atlasW);
         e.v0 = float(s.y) / float(atlasH);
@@ -621,7 +771,7 @@ int Text::measure(const std::string& s, int px, Weight w, int* outH) {
         return 0;
     }
     int ww = 0, hh = 0;
-    layout(s, face, &ww, &hh);
+    layout(s, face, px, w, &ww, &hh);
     if (outH) *outH = hh;
     return ww;
 }

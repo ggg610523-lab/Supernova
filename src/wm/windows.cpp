@@ -228,7 +228,13 @@ void Manager::readDecorations(Client* c) {
     // windows (Electron, Tauri and Electrobun apps all draw their own title bar).
     const bool wantsNone =
         (hints.flags & kHintsDecorations) && (hints.decorations & (kDecorAll | kDecorTitle)) == 0;
-    const bool frameless = wantsNone && c->managed;
+    // The widget gallery is a sheet rather than a document: it offers its own
+    // Cancel button and must never show a caption with window controls, even
+    // when the toolkit did not ask for an undecorated window.
+    const std::string& name = c->appName;
+    const bool gallery = name.find("widget") != std::string::npos &&
+                         name.find("gallery") != std::string::npos;
+    const bool frameless = (wantsNone || gallery) && c->managed;
 
     if (frameless == c->frameless) return;
     c->frameless = frameless;

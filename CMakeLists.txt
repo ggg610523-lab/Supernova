@@ -57,6 +57,7 @@ add_executable(win11wm
   src/wm/tablet.cpp
   src/wm/settings.cpp
   src/wm/lockscreen.cpp
+  src/wm/i18n.cpp
 )
 target_include_directories(win11wm PRIVATE src src/wm)
 target_compile_options(win11wm PRIVATE -Wall -Wextra -Wno-unused-parameter -O2)
@@ -127,6 +128,7 @@ if(WIN11WM_BUILD_WAYLAND)
     src/wm/png.cpp
     src/wm/sysctl.cpp
     src/wm/lockscreen.cpp
+    src/wm/i18n.cpp
   )
   # src/wl first: the shared shell units include "manager.h", and this is the
   # Wayland Manager they must see.
@@ -161,3 +163,65 @@ if(WIN11WM_BUILD_WAYLAND)
   endif()
 endif()
 
+
+# ---------------------------------------------------------------------------
+# Supernova Settings -- the Mayonnaise-based Settings app. The original
+# internal Settings surface stays compiled as the legacy fallback.
+#
+# Mayonnaise is vendored in ./mayonnaise. Only its library is built here; the
+# GNOME/KDE system-settings application sources are reused for the new app, with
+# the Supernova/Liquid Glass panels added alongside them.
+option(SUPERNOVA_BUILD_SETTINGS "Build the Mayonnaise-based Supernova Settings app" ON)
+if(SUPERNOVA_BUILD_SETTINGS)
+  set(MAYONNAISE_BUILD_APPS OFF CACHE BOOL "" FORCE)
+  set(MAYONNAISE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(MAYONNAISE_USE_SYSTEM_DEPS ON CACHE BOOL "" FORCE)
+  set(MAYONNAISE_VULKAN OFF CACHE BOOL "" FORCE)
+  add_subdirectory(mayonnaise)
+
+  pkg_check_modules(MAYO_GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
+  add_executable(supernova-settings
+    mayonnaise/applications/system_settings/main.cpp
+    mayonnaise/applications/system_settings/glib_support.cpp
+    mayonnaise/applications/system_settings/ui.cpp
+    mayonnaise/applications/system_settings/panels.cpp
+    mayonnaise/applications/system_settings/panels_supernova.cpp
+    mayonnaise/applications/system_settings/panels_desktop.cpp
+    mayonnaise/applications/system_settings/panels_network.cpp
+    mayonnaise/applications/system_settings/panels_devices.cpp
+    mayonnaise/applications/system_settings/panels_input.cpp
+    mayonnaise/applications/system_settings/panels_system.cpp
+    mayonnaise/applications/system_settings/panels_kde.cpp
+    mayonnaise/applications/system_settings/kconfig.cpp
+    mayonnaise/applications/system_settings/json.cpp
+    src/wm/i18n.cpp
+  )
+  target_include_directories(supernova-settings PRIVATE
+    mayonnaise/applications/system_settings
+    src/wm)
+  target_compile_features(supernova-settings PRIVATE cxx_std_20)
+  target_compile_definitions(supernova-settings PRIVATE
+    MAYO_DESKTOP_ID="org.supernova.Settings")
+  target_link_libraries(supernova-settings PRIVATE
+    mayonnaise::mayonnaise
+    PkgConfig::MAYO_GIO)
+endif()
+
+# ---------------------------------------------------------------------------
+# File Explorer -- the Mayonnaise-based file manager. It starts from the Finder
+# example in ./mayonnaise/applications/finder (copied into apps/explorer) and
+# restyles it as a Windows 11 Explorer: command bar, navigation pane with
+# Reversal icon-theme artwork, breadcrumb address bar and a details list.
+option(SUPERNOVA_BUILD_FILES "Build the Mayonnaise-based File Explorer" ON)
+if(SUPERNOVA_BUILD_FILES AND TARGET mayonnaise::mayonnaise)
+  add_subdirectory(apps/explorer)
+endif()
+
+# ---------------------------------------------------------------------------
+# Widget Gallery -- the Mayonnaise sheet the desktop's Widgets submenu opens.
+# It lists every card kind with a live preview and hands a dragged widget back
+# to the shell through ~/.config/win11wm/widget-drop.
+option(SUPERNOVA_BUILD_WIDGET_GALLERY "Build the Mayonnaise-based widget gallery" ON)
+if(SUPERNOVA_BUILD_WIDGET_GALLERY AND TARGET mayonnaise::mayonnaise)
+  add_subdirectory(apps/widget_gallery)
+endif()

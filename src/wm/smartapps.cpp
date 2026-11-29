@@ -130,16 +130,6 @@ std::string fitText(Text& text, const std::string& s, int px, int maxW) {
     return out.empty() ? std::string() : out + dots;
 }
 
-std::string shellQuote(const std::string& path) {
-    std::string q = "'";
-    for (char c : path) {
-        if (c == '\'') q += "'\\''";
-        else q += c;
-    }
-    q += "'";
-    return q;
-}
-
 // The tint for an app that ships no icon: the same hash-to-palette rule the
 // desktop and the tablet grid use, so one app looks the same everywhere.
 Color smartTint(const std::string& name) {
@@ -179,7 +169,12 @@ void Manager::drawSmartApps(const Widget& w, int index) {
     anim.rect = smartDrawnRect(w, index);
     const Rect rect = anim.rect;
     const SmartGrid g = smartGridIn(anim, rect);
-    const float radius = std::clamp(std::min(rect.w, rect.h) * 0.13f, 12.f, 26.f);
+    // With the glass shader on, the card is the shader's own surface: match its corner radius, and
+    // leave the panel untinted so the wallpaper shows through instead of a whitish (or dark) wash.
+    const float radius = liquidGlass
+                             ? std::min(float(metrics::kWidgetRadius),
+                                        std::min(rect.w, rect.h) * 0.28f)
+                             : std::clamp(std::min(rect.w, rect.h) * 0.13f, 12.f, 26.f);
     const bool editing = smartEdit == index;
     const bool carried = dragWidget == index;
     const double now = nowMs();
@@ -193,10 +188,12 @@ void Manager::drawSmartApps(const Widget& w, int index) {
                            rect.h + 2 * spread},
                       radius + float(spread), theme::kShadow, 0.05f);
     }
-    comp.drawAcrylic(rect, radius, smartLight() ? theme::kSmartGlassLight : theme::kSmartGlassDark,
-                     smartLight() ? 0.90f : 0.84f,
-                     smartLight() ? theme::kSmartBorderLight : theme::kSmartBorderDark,
-                     carried ? 0.98f : 0.94f, smartLight() ? 1.15f : 1.35f);
+    if (!liquidGlass) {
+        comp.drawAcrylic(rect, radius, smartLight() ? theme::kSmartGlassLight : theme::kSmartGlassDark,
+                         smartLight() ? 0.90f : 0.84f,
+                         smartLight() ? theme::kSmartBorderLight : theme::kSmartBorderDark,
+                         carried ? 0.98f : 0.94f, smartLight() ? 1.15f : 1.35f);
+    }
 
     const int hoverSlot =
         (hoverWidget == index || carried) ? smartSlotAt(g, pointerX, pointerY) : -1;
@@ -471,12 +468,12 @@ void Manager::smartAppsRelease() {
             const int ai = smartPressSlot;
             const WidgetApp app = w.apps[size_t(ai)];
             if (app.exec == kSettingsExec) {
-                openSettings();
+                launchShellApp(kSettingsExec);
             } else if (!app.exec.empty()) {
                 noteRecent(app.name, app.exec, app.icon, app.wmClass);
                 launchApp(app.exec);
             } else if (!app.path.empty()) {
-                launchApp("xdg-open " + shellQuote(app.path));
+                launchApp(openPathCommand(app.path));
             }
         }
     } else if (smartDragMoving && smartDragFrom >= 0) {

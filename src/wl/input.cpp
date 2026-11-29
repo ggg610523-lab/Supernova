@@ -15,6 +15,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+
+#include <unistd.h>
 
 namespace wm {
 namespace {
@@ -140,6 +143,14 @@ void Manager::onPointerMotion(double dx, double dy) {
 
     onShellMotion(x, y);
 
+    // Carrying a widget out of the gallery: once the pointer leaves the sheet
+    // the shell owns the gesture and places the card itself on release.
+    updateGalleryDrag(x, y);
+    if (galleryDragActive) {
+        setPointerFocus(nullptr, 0.0, 0.0);
+        return;
+    }
+
     // The shell owns the pointer while one of its surfaces is open or a drag is
     // running; otherwise the window under the pointer gets the motion.
     const bool shellOwns = overlayOpen() || dragClient || taskbarResizeY >= 0 ||
@@ -242,6 +253,7 @@ void Manager::onPointerButton(unsigned button, bool pressed, uint32_t time) {
             if (pointerSurface)
                 wlr_seat_pointer_notify_button(seat, time, evdevButton,
                                                WL_POINTER_BUTTON_STATE_RELEASED);
+            if (galleryDragArmed) finishGalleryDrag(x, y);
             // A client starts its own move/resize from xdg_toplevel.move/resize
             // *after* receiving this press. Nothing else ends that drag: the
             // release is consumed by the press-forwarding branch, so without
@@ -299,6 +311,7 @@ void Manager::onPointerButton(unsigned button, bool pressed, uint32_t time) {
         focusClient(c, true);
         setPointerFocus(leaf, sx, sy);
         pointerSentPress = true;
+        if (button == Button1 && isGalleryClient(c)) armGalleryDrag(c, x, y);
         wlr_seat_pointer_notify_button(seat, time, evdevButton,
                                        WL_POINTER_BUTTON_STATE_PRESSED);
         handleClientPress(c, x, y, button);
@@ -474,7 +487,12 @@ void Manager::onShellButtonPress(int x, int y, unsigned button, Time time, unsig
 
 void Manager::onShellButtonRelease(int x, int y, unsigned button, Time time) {
     // Settings acts on the press; its release must not fall through to the home
-    // screen or a window underneath.
+    // screen or a window underneath. Ending a slider drag here commits the
+    // tuned glass values.
+    if (settingsSliderRow >= 0) {
+        endSettingsSliderDrag();
+        return;
+    }
     if (settingsOpen) return;
     if (tabletGesture) {
         endTabletGesture();
@@ -555,7 +573,7 @@ void Manager::onShellButtonRelease(int x, int y, unsigned button, Time time) {
             if (gi < appFiltered.size() && appFiltered[gi] < apps.size()) {
                 const size_t ai = appFiltered[gi];
                 if (apps[ai].exec == kSettingsExec) {
-                    openSettings();
+                    launchShellApp(kSettingsExec);
                     return;
                 }
                 noteRecent(apps[ai].name, apps[ai].exec, apps[ai].icon, apps[ai].wmClass);
@@ -804,14 +822,18 @@ void Manager::onKeyPressWithText(uint32_t sym, unsigned mods, const std::string&
     // dismisses it; Left/Right walk the three category tabs.
     if (settingsOpen) {
         if (sym == XK_Escape) {
-            closeOverlays();
+            if (languagePicker) closeLanguagePicker();
+            else closeOverlays();
         } else if (sym == XK_Left || sym == XK_Right) {
             setSettingsSection(settingsSection + (sym == XK_Right ? 1 : -1));
         }
         return;
     }
     if (settingsClient && settingsClient->internalSettings) {
-        if (sym == XK_Escape) closeSettingsWindow();
+        if (sym == XK_Escape) {
+            if (languagePicker) closeLanguagePicker();
+            else closeSettingsWindow();
+        }
         else if (sym == XK_Left || sym == XK_Right)
             setSettingsSection(settingsSection + (sym == XK_Right ? 1 : -1));
         return;
@@ -1073,7 +1095,7 @@ void Manager::onKeyPressWithText(uint32_t sym, unsigned mods, const std::string&
             if (!appFiltered.empty() && appFiltered.front() < apps.size()) {
                 const AppEntry& a = apps[appFiltered.front()];
                 if (a.exec == kSettingsExec) {
-                    openSettings();
+                    launchShellApp(kSettingsExec);
                     return;
                 }
                 noteRecent(a.name, a.exec, a.icon, a.wmClass);
@@ -1155,10 +1177,67 @@ void Manager::onKeyPressWithText(uint32_t sym, unsigned mods, const std::string&
         return;
     }
     if (contextOpen) {
-        if (sym == XK_Escape) closeOverlays();
+        if (sym == XK_Escape) {
+            if (contextSubmenu) {
+                contextSubmenu = false;
+                contextSubHover = -1;
+                contextSubRows.clear();
+                dirty = true;
+            } else {
+                closeOverlays();
+            }
+        }
         return;
     }
     runShortcut(sym, mods);
+}
+
+// The desktop menu's Widgets submenu: the six cards plus the gallery, opening
+// beside the row that asked for it.
+void Manager::openContextSubmenu() {
+    if (!contextOpen || contextSubmenuRow < 0) return;
+    constexpr int kItemH = 32;
+    constexpr int kPad = 6;
+    constexpr int kRows = 7;
+    const int width = 214;
+    const int height = kRows * kItemH + 2 * kPad;
+    int x = contextRect.right() + 4;
+    if (x + width > screenW - 4) x = contextRect.x - width - 4;
+    x = std::max(4, x);
+    int y = contextRect.y + kPad + contextSubmenuRow * kItemH;
+    const int bottom = screenH - metrics::taskbarH;
+    if (y + height > bottom) y = std::max(4, bottom - height);
+    contextSubRect = Rect{x, y, width, height};
+    contextSubRows.clear();
+    for (int i = 0; i < kRows; ++i)
+        contextSubRows.push_back(
+            Rect{x + kPad, y + kPad + i * kItemH, width - 2 * kPad, kItemH});
+    contextSubmenu = true;
+    contextSubHover = -1;
+    dirty = true;
+}
+
+int Manager::contextSubRowAt(int x, int y) const {
+    if (!contextSubmenu || !contextSubRect.contains(x, y)) return -1;
+    for (size_t i = 0; i < contextSubRows.size(); ++i)
+        if (contextSubRows[i].contains(x, y)) return int(i);
+    return -1;
+}
+
+void Manager::applyContextSubAction(int index) {
+    switch (index) {
+        case 0: addWidget(WidgetKind::Clock); break;
+        case 1: addWidget(WidgetKind::Battery); break;
+        case 2: addWidget(WidgetKind::Calendar); break;
+        case 3: addWidget(WidgetKind::Weather); break;
+        case 4: addWidget(WidgetKind::DigitalClock); break;
+        case 5: addWidget(WidgetKind::SmartApps); break;
+        case 6:
+            openWidgetGallery();
+            return;
+        default: return;
+    }
+    saveDesktopLayout();
 }
 
 void Manager::applyContextAction(int index) {
@@ -1171,7 +1250,7 @@ void Manager::applyContextAction(int index) {
         if (index >= 0 && index < n) {
             const AppEntry app = contextRecents[size_t(index)];
             if (app.exec == kSettingsExec) {
-                openSettings();
+                launchShellApp(kSettingsExec);
                 return;
             }
             noteRecent(app.name, app.exec, app.icon, app.wmClass);
@@ -1180,18 +1259,13 @@ void Manager::applyContextAction(int index) {
         }
         const int m = ringFilesShown;
         if (index >= n && index < n + m) {
-            // A recent file opens the same way the desktop opens one: handed to
-            // xdg-open, which is the session's default handler. Reopening bumps
-            // it to the top of the list rather than leaving it where it was.
+            // A recent file opens the same way the desktop opens one: through
+            // openPathCommand, so folders use the bundled File Explorer and
+            // files go to the session's default handler. Reopening bumps it to
+            // the top of the list rather than leaving it where it was.
             const RecentFile& file = contextFiles[size_t(index - n)];
             noteRecentFile(file.name, file.path, file.icon, file.isDir);
-            std::string quoted = "'";
-            for (char ch : file.path) {
-                if (ch == '\'') quoted += "'\\''";
-                else quoted += ch;
-            }
-            quoted += "'";
-            launchApp("xdg-open " + quoted);
+            launchApp(openPathCommand(file.path));
             return;
         }
         const int p = n + m;
@@ -1250,19 +1324,22 @@ void Manager::applyContextAction(int index) {
             // A folder created from here is real and empty, so it is worth having
             // on screen straight away rather than only after the next restart.
             std::string made;
-            if (createDesktopFolder("New Folder", &made)) {
+            if (createDesktopFolder(i18n::tr("New Folder"), &made)) {
                 const std::string dir = desktopDir();
                 refreshDesktop(dir.empty() ? std::string() : dir + "/" + made);
             }
             return;
         }
-        if (index == row++) addWidget(WidgetKind::Clock);
-        else if (index == row++) addWidget(WidgetKind::Battery);
-        else if (index == row++) addWidget(WidgetKind::Calendar);
-        else if (index == row++) addWidget(WidgetKind::Weather);
-        else if (index == row++) addWidget(WidgetKind::DigitalClock);
-        else if (index == row++) addWidget(WidgetKind::SmartApps);
-        else if (index == row++) toggleDesktopNoOverlap();
+        if (index == row++) {
+            sortDesktop();
+            saveDesktopLayout();
+            return;
+        }
+        if (index == row++) {
+            openContextSubmenu();
+            return;
+        }
+        if (index == row++) toggleDesktopNoOverlap();
         saveDesktopLayout();
         return;
     }
@@ -1359,6 +1436,62 @@ void Manager::runShortcut(KeySym sym, unsigned mods) {
             else minimizeClient(c, true);
             break;
     }
+}
+
+bool Manager::isGalleryClient(Client* c) const {
+    return c && c->appName.find("widget") != std::string::npos &&
+           c->appName.find("gallery") != std::string::npos;
+}
+
+void Manager::armGalleryDrag(Client* c, int x, int y) {
+    (void)x;
+    (void)y;
+    galleryDragClient = c;
+    galleryDragRect = clientRect(c);
+    galleryDragArmed = true;
+    galleryDragActive = false;
+}
+
+void Manager::updateGalleryDrag(int x, int y) {
+    if (!galleryDragArmed || galleryDragActive) return;
+    if (galleryDragRect.contains(x, y)) return;
+    // Only a press that started on the preview left a marker; a plain click, a
+    // Cancel press or an edge resize must keep the pointer with the client.
+    std::ifstream marker(configPath("widget-drag"));
+    if (!marker) return;
+    galleryDragActive = true;
+    dirty = true;
+}
+
+// Let go over the wallpaper: read the kind the gallery last selected, place the
+// card centred on the pointer and close the sheet. A release anywhere else is a
+// cancelled drag and leaves the gallery open.
+void Manager::finishGalleryDrag(int x, int y) {
+    const bool placed = galleryDragActive;
+    Client* c = galleryDragClient;
+    galleryDragArmed = false;
+    galleryDragActive = false;
+    galleryDragClient = nullptr;
+    // The marker belongs to this press and is consumed either way, so a click on
+    // the preview can never leave one behind for a later Cancel drag.
+    const std::string path = configPath("widget-drag");
+    WidgetKind kind;
+    std::string name;
+    {
+        std::ifstream in(path);
+        if (in) in >> name;
+    }
+    if (!path.empty()) ::unlink(path.c_str());
+    if (!placed) return;
+    const bool overDesktop = y < screenH - metrics::taskbarH && !contentAt(x, y);
+    if (overDesktop && widgetKindFromName(name, kind)) {
+        addWidgetAt(kind, x, y);
+        saveDesktopLayout();
+    }
+    // Letting go outside the sheet finishes the gesture, the way dropping a
+    // palette item does, whether or not the card had somewhere to land.
+    if (c && c->alive) closeClient(c);
+    dirty = true;
 }
 
 void Manager::handleClientPress(Client* c, int x, int y, unsigned button) {
@@ -1608,6 +1741,21 @@ void Manager::handleOverlayPress(int x, int y, unsigned button, Time time) {
         return;
     }
     if (contextOpen) {
+        // The Widgets row opens its submenu in place instead of dismissing.
+        if (button == Button1 && contextSubmenuRow >= 0 &&
+            contextRowAt(x, y) == contextSubmenuRow) {
+            openContextSubmenu();
+            return;
+        }
+        if (contextSubmenu) {
+            const int sub = (button == Button1) ? contextSubRowAt(x, y) : -1;
+            if (sub >= 0) {
+                closeOverlays();
+                applyContextSubAction(sub);
+                return;
+            }
+            if (contextSubRect.contains(x, y)) return;
+        }
         // Dismiss first, then act. An action that opens a dialog of its own -- the
         // folder rename field, the delete confirmation -- would otherwise be torn
         // down by the menu that launched it closing.
@@ -2006,9 +2154,9 @@ void Manager::endLaunchTileDrag(int x, int y) {
     dirty = true;
 }
 
-// Opens one desktop item: a launcher runs its Exec, anything else is handed to
-// the session's default handler (xdg-open), so folders open in the file manager
-// and files in whatever the desktop is configured to use.
+// Opens one desktop item: a launcher runs its Exec, anything else goes through
+// openPathCommand, so folders open in the bundled File Explorer and files in
+// whatever the desktop is configured to use.
 void Manager::openDesktopItem(const DesktopItem& item, const Rect& fromIcon) {
     // iOS-style launch: the icon starts growing into a window tile right away, so
     // the double-click feels answered before the process has even been forked.
@@ -2022,14 +2170,7 @@ void Manager::openDesktopItem(const DesktopItem& item, const Rect& fromIcon) {
     // Anything outside the session's desktop folder (a launcher, a dropped file)
     // counts as a recently opened thing, so the ring menu can show it again.
     noteRecentFile(item.name, item.path, item.icon, item.isDir);
-    // Single quote the path for the shell launchApp runs it through.
-    std::string quoted = "'";
-    for (char ch : item.path) {
-        if (ch == '\'') quoted += "'\\''";
-        else quoted += ch;
-    }
-    quoted += "'";
-    launchApp("xdg-open " + quoted);
+    launchApp(openPathCommand(item.path));
 }
 
 // Drag starts. The pointer grab we take here is what makes the drag stay

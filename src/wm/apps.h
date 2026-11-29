@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "liquidglass.h"
 #include "theme.h"
 #include "util.h"
 #include "widgets.h"
@@ -19,6 +20,7 @@ namespace wm {
 // The Exec sentinel for the shell's own Settings panel. It is listed like any
 // other launcher, but the shell intercepts it instead of forking a process.
 inline constexpr const char* kSettingsExec = "@win11wm-settings";
+inline constexpr const char* kLegacySettingsExec = "@win11wm-settings-legacy";
 
 struct AppEntry {
     std::string name;       // "Files"
@@ -199,6 +201,11 @@ bool restoreStashedEntry(const std::string& storedPath);
 // with it and the WM never has to reap anything it does not want to.
 void launchApp(const std::string& exec);
 
+// The command that opens a path from the shell: folders go to the bundled File
+// Explorer (explorer), everything else to the session's default handler
+// (xdg-open). Set WIN11WM_FILE_MANAGER to use a different file manager.
+std::string openPathCommand(const std::string& path);
+
 // ASCII case-insensitive substring search (used by the Start menu search box).
 bool containsFold(const std::string& haystack, const std::string& needle);
 
@@ -296,5 +303,20 @@ bool loadDesktopNoOverlap();
 
 // Writes that option. False if it could not be stored, which is never fatal.
 bool saveDesktopNoOverlap(bool on);
+
+// The liquid glass option: when on, the taskbar and desktop widget cards use the
+// refractive bevel shader instead of the flat acrylic / gradient fill. Missing
+// or unreadable reads as on, because the option exists to turn the effect off.
+bool loadLiquidGlass();
+bool saveLiquidGlass(bool on);
+GlassSettings loadGlassSettings();
+bool saveGlassSettings(const GlassSettings& settings);
+// The Mayonnaise-based Settings app next to this WM binary, or empty when it
+// has not been built/installed. The legacy internal Settings remains available
+// through kLegacySettingsExec.
+std::string settingsAppPath();
+// The Mayonnaise widget gallery next to the shell binary (or from
+// $SUPERNOVA_WIDGET_GALLERY_APP), empty when it is not installed there.
+std::string widgetGalleryAppPath();
 
 }  // namespace wm

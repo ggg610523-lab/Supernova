@@ -1,4 +1,4 @@
-prefix=/tmp/win11wm-deps/prefix
+prefix=${pcfiledir}/../..
 includedir=${prefix}/include
 libdir=${prefix}/lib
 

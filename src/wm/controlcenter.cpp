@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "i18n.h"
 #include "theme.h"
 
 namespace wm {
@@ -442,6 +443,29 @@ void Manager::drawControlCenter() {
         }
         return 0.0f;
     };
+    // The module plates and the brightness/volume pills are the Control Centre's
+    // interactive glass: with Liquid glass on they go through the same shader as
+    // the taskbar and the desktop widgets, in button mode so hover and press
+    // move the highlight the way the real controls do.
+    const auto glassSurface = [&](const Rect& g, float radiusPx, bool hot, bool pressed) {
+        LiquidGlassParams gp;
+        gp.blurAmount = glass.blur;
+        gp.refraction = glass.refraction;
+        gp.chromAberration = glass.chromAberration;
+        gp.edgeHighlight = glass.edgeHighlight;
+        gp.specular = glass.specular;
+        gp.fresnel = glass.fresnel;
+        gp.zRadius = glass.zRadius;
+        gp.saturation = glass.saturation;
+        gp.brightness = glass.brightness;
+        gp.cornerRadius = radiusPx;
+        gp.opacity = a;
+        gp.shadowOpacity = glass.shadowOpacity * 0.5f;
+        gp.button = true;
+        gp.hovered = hot;
+        gp.pressed = pressed;
+        comp.drawLiquidGlass(g, gp);
+    };
     // A rounded module plate (the 2x2 tiles, the 1x2 tile and the sliders).
     const auto plateC = [&](const Rect& r, const Color& fill, int radiusPx) {
         const Rect g = grow(r);
@@ -455,9 +479,18 @@ void Manager::drawControlCenter() {
     // the connectivity tile it is one of the four inner spots. Drawing a rounded
     // square underneath a circle is what made the corners peek out, so there is
     // deliberately no separate tile here.
-    const auto circle = [&](const Rect& r, const Color& fill) {
+    const auto circle = [&](const Rect& r, const Color& fill, bool active, bool enabled, float hot) {
         const Rect g = grow(r);
-        comp.drawRect(g, float(std::min(g.w, g.h)) * 0.5f, fill, a);
+        const float rad = float(std::min(g.w, g.h)) * 0.5f;
+        if (liquidGlass) {
+            // Buttons are glass too. An active button keeps its state colour as a
+            // wash over the glass, so the blue still reads at a glance.
+            (void)enabled;
+            glassSurface(g, rad, hot > 0.01f, false);
+            if (active) comp.drawRect(g, rad, fill, a * 0.6f);
+            return;
+        }
+        comp.drawRect(g, rad, fill, a);
     };
     const auto controlFill = [&](bool on, bool enabled, float hot) {
         if (on) return theme::kCcActive;
@@ -502,7 +535,8 @@ void Manager::drawControlCenter() {
         };
         for (const auto& r : rows) {
             const Rect b = controlRect(r.id, r.slot);
-            circle(b, controlFill(r.on, r.enabled, hoverAmt(r.id, r.slot)));
+            circle(b, controlFill(r.on, r.enabled, hoverAmt(r.id, r.slot)), r.on, r.enabled,
+                   hoverAmt(r.id, r.slot));
             glyph(b, r.icon, r.on, r.enabled);
         }
     }
@@ -510,7 +544,11 @@ void Manager::drawControlCenter() {
     // --- media ------------------------------------------------------------
     {
         const Rect m = cellRect(2, 0, 2, 2);
-        plate(m, hoverAmt(kCcMediaPlay, 1));
+        if (liquidGlass)
+            glassSurface(grow(m), float(metrics::kCcTileRadius * scale / 100) * zoom,
+                         hoverAmt(kCcMediaPlay, 1) > 0.01f, false);
+        else
+            plate(m, hoverAmt(kCcMediaPlay, 1));
         // Title and artist live in the space above the transport strip, not
         // vertically centred over the whole tile, so they never collide with
         // the buttons.
@@ -518,9 +556,10 @@ void Manager::drawControlCenter() {
         const int stripTop = m.bottom() - gap - btn - gap;
         const Rect area{m.x + gap, m.y + gap, m.w - 2 * gap, std::max(0, stripTop - m.y - gap)};
         const bool has = s.mediaPresent;
-        const std::string line = !has ? std::string("No media")
-                                      : (s.mediaTitle.empty() ? std::string("Not playing")
-                                                              : s.mediaTitle);
+        const std::string line = !has ? std::string(i18n::tr("No media"))
+                                      : (s.mediaTitle.empty()
+                                             ? std::string(i18n::tr("Not playing"))
+                                             : s.mediaTitle);
         const int titlePx = std::max(10, int(m.h * 0.17));
         const int artistPx = std::max(9, int(m.h * 0.13));
         drawTextCentered(ccEllipsize(text, line, titlePx, area.w), titlePx, Weight::Medium,
@@ -547,7 +586,12 @@ void Manager::drawControlCenter() {
         const Rect m = controlRect(id, 0);
         if (m.empty()) return;
         const int radius = metrics::kCcSliderRadius * scale / 100;
-        plateC(m, mixColor(theme::kCcTile, theme::kCcTileHover, hoverAmt(id, 0)), radius);
+        if (liquidGlass)
+            glassSurface(grow(m), float(radius) * zoom, hoverAmt(id, 0) > 0.01f,
+                         ccDrag == ccControlIndex(id, 0));
+        else
+            comp.drawRect(grow(m), float(radius) * zoom,
+                          mixColor(theme::kCcTile, theme::kCcTileHover, hoverAmt(id, 0)), a);
         const int level = std::max(0, std::min(100, value));
         const int fillH = m.h * level / 100;
         const Color fill = enabled ? theme::kCcSliderFill : Color{1.f, 1.f, 1.f, 0.26f};
@@ -587,12 +631,13 @@ void Manager::drawControlCenter() {
     {
         const Rect m = cellRect(0, 2, 1, 1);
         const bool on = s.dndPresent ? s.dnd : dnd;
-        circle(m, controlFill(on, true, hoverAmt(kCcDnd, 0)));
+        circle(m, controlFill(on, true, hoverAmt(kCcDnd, 0)), on, true, hoverAmt(kCcDnd, 0));
         glyph(m, "lucide-bell-off", on, true);
     }
     {
         const Rect m = cellRect(1, 2, 1, 1);
-        circle(m, controlFill(s.nightLight, s.nightPresent, hoverAmt(kCcNight, 0)));
+        circle(m, controlFill(s.nightLight, s.nightPresent, hoverAmt(kCcNight, 0)),
+               s.nightLight, s.nightPresent, hoverAmt(kCcNight, 0));
         glyph(m, "lucide-moon", s.nightLight, s.nightPresent);
     }
     {
@@ -609,17 +654,19 @@ void Manager::drawControlCenter() {
         // moves with it.
         const Rect box = grow(Rect{m.x + gap - 5, m.y + (m.h - d) / 2, d, d});
         drawAppIcon(box, "lucide-monitor", "lucide-monitor", 0.f, 1.0f, IconTheme::Shell);
-        drawTextAt("Show desktop", int(m.h * 0.20), Weight::Medium, theme::kCcLabel,
+        drawTextAt(i18n::tr("Show desktop"), int(m.h * 0.20), Weight::Medium, theme::kCcLabel,
                    box.right() + gap, m.y + (m.h - int(m.h * 0.20) * 3 / 2) / 2);
     }
     {
         const Rect m = cellRect(0, 4, 1, 1);
-        circle(m, controlFill(false, s.lockPresent, hoverAmt(kCcLock, 0)));
+        circle(m, controlFill(false, s.lockPresent, hoverAmt(kCcLock, 0)), false,
+               s.lockPresent, hoverAmt(kCcLock, 0));
         glyph(m, "lucide-lock", false, s.lockPresent);
     }
     {
         const Rect m = cellRect(1, 4, 1, 1);
-        circle(m, controlFill(false, s.shotPresent, hoverAmt(kCcScreenshot, 0)));
+        circle(m, controlFill(false, s.shotPresent, hoverAmt(kCcScreenshot, 0)), false,
+               s.shotPresent, hoverAmt(kCcScreenshot, 0));
         glyph(m, "lucide-camera", false, s.shotPresent);
     }
 
@@ -628,7 +675,8 @@ void Manager::drawControlCenter() {
     for (int i = 0; i < kCcLauncherCount; ++i) {
         const Rect m = cellRect(2 + i, 4, 1, 1);
         const bool have = i < int(ccLaunchers.size()) && !ccLaunchers[size_t(i)].empty();
-        circle(m, controlFill(false, have, hoverAmt(kCcLauncherFirst + i, i)));
+        circle(m, controlFill(false, have, hoverAmt(kCcLauncherFirst + i, i)), false, have,
+               hoverAmt(kCcLauncherFirst + i, i));
         if (!have) continue;
         const int d = int(m.h * 0.46);
         const Rect box = grow(Rect{m.x + (m.w - d) / 2, m.y + (m.h - d) / 2, d, d});
@@ -661,7 +709,7 @@ void Manager::drawControlCenter() {
             const bool on = tabletMode;
             const Rect box = switchPlate(m, kCcTablet, on);
             switchGlyph(box, "lucide-tablet", on);
-            const std::string label = "Tablet mode";
+            const std::string label = i18n::tr("Tablet mode");
             const int px = int(m.h * 0.20);
             drawTextAt(label, px, Weight::Medium, theme::kCcLabel, box.right() + gap,
                        m.y + (m.h - px * 3 / 2) / 2);
@@ -674,7 +722,7 @@ void Manager::drawControlCenter() {
             // shell is actually in -- moon while it is dark, sun once it is light --
             // rather than always advertising the one you would switch to.
             switchGlyph(box, on ? "lucide-sun" : "lucide-moon", on);
-            const std::string label = "Light mode";
+            const std::string label = i18n::tr("Light mode");
             const int px = int(m.h * 0.20);
             drawTextAt(label, px, Weight::Medium, theme::kCcLabel, box.right() + gap,
                        m.y + (m.h - px * 3 / 2) / 2);

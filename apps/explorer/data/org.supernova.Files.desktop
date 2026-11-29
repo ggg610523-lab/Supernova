@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=File Explorer
+GenericName=File Manager
+Comment=Browse and manage your files
+Exec=explorer %f
+Icon=explorer
+Terminal=false
+StartupNotify=true
+StartupWMClass=explorer
+Categories=System;FileTools;FileManager;
+Keywords=files;folders;explorer;trash;
+MimeType=inode/directory;

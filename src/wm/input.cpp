@@ -269,7 +269,18 @@ void Manager::onUnmapNotify(XUnmapEvent& ev) {
     if (!c) return;
     if (!c->mapped) return;  // our own unmap (minimise, unredirection)
     // A client withdrew its window: stop compositing it but keep the Client so
-    // it can come back (ICCCM "Withdrawn" state).
+    // it can come back (ICCCM "Withdrawn" state). Keep the last frame for a
+    // moment so an app that closes itself still fades instead of blinking out.
+    if (c->tex.valid() && !c->minimized) {
+        ClosingGhost g;
+        g.tex = c->tex;
+        g.frame = c->drawFrame.empty() ? c->frame : c->drawFrame;
+        g.start = nowMs();
+        g.ms = metrics::kAnimMs;
+        g.from = c->closing ? float(clamp01(1.0 - c->vanish)) : 1.0f;
+        closingGhosts.push_back(g);
+        c->tex = WindowTex{};
+    }
     c->mapped = false;
     destroyPixmap(c);
     if (dragClient == c) cancelDrag();
@@ -442,7 +453,12 @@ void Manager::onButtonRelease(XButtonEvent& ev) {
         return;
     }
     // Settings acts on the press; its release must not fall through to the home
-    // screen or a window underneath.
+    // screen or a window underneath. Ending a slider drag here commits the
+    // tuned glass values.
+    if (settingsSliderRow >= 0) {
+        endSettingsSliderDrag();
+        return;
+    }
     if (settingsOpen) return;
     if (tabletGesture) {
         endTabletGesture();
@@ -523,7 +539,7 @@ void Manager::onButtonRelease(XButtonEvent& ev) {
             if (gi < appFiltered.size() && appFiltered[gi] < apps.size()) {
                 const size_t ai = appFiltered[gi];
                 if (apps[ai].exec == kSettingsExec) {
-                    openSettings();
+                    launchShellApp(kSettingsExec);
                     return;
                 }
                 noteRecent(apps[ai].name, apps[ai].exec, apps[ai].icon, apps[ai].wmClass);
@@ -804,14 +820,18 @@ void Manager::onKeyPress(XKeyEvent& ev) {
     // dismisses it; Left/Right walk the three category tabs.
     if (settingsOpen) {
         if (sym == XK_Escape) {
-            closeOverlays();
+            if (languagePicker) closeLanguagePicker();
+            else closeOverlays();
         } else if (sym == XK_Left || sym == XK_Right) {
             setSettingsSection(settingsSection + (sym == XK_Right ? 1 : -1));
         }
         return;
     }
     if (Client* sc = find(ev.window); sc && sc->internalSettings) {
-        if (sym == XK_Escape) closeSettingsWindow();
+        if (sym == XK_Escape) {
+            if (languagePicker) closeLanguagePicker();
+            else closeSettingsWindow();
+        }
         else if (sym == XK_Left || sym == XK_Right)
             setSettingsSection(settingsSection + (sym == XK_Right ? 1 : -1));
         return;
@@ -1073,7 +1093,7 @@ void Manager::onKeyPress(XKeyEvent& ev) {
             if (!appFiltered.empty() && appFiltered.front() < apps.size()) {
                 const AppEntry& a = apps[appFiltered.front()];
                 if (a.exec == kSettingsExec) {
-                    openSettings();
+                    launchShellApp(kSettingsExec);
                     return;
                 }
                 noteRecent(a.name, a.exec, a.icon, a.wmClass);
@@ -1155,10 +1175,72 @@ void Manager::onKeyPress(XKeyEvent& ev) {
         return;
     }
     if (contextOpen) {
-        if (sym == XK_Escape) closeOverlays();
+        if (sym == XK_Escape) {
+            // Escape puts the submenu away first, leaving the menu open; a second
+            // Escape closes the menu itself.
+            if (contextSubmenu) {
+                contextSubmenu = false;
+                contextSubHover = -1;
+                contextSubRows.clear();
+                dirty = true;
+            } else {
+                closeOverlays();
+            }
+        }
         return;
     }
     runShortcut(sym, mods);
+}
+
+// The desktop menu's Widgets submenu: the six cards that can be added, then the
+// gallery. It opens beside the row rather than replacing the menu, the way the
+// Windows shell nests its own submenus.
+void Manager::openContextSubmenu() {
+    if (!contextOpen || contextSubmenuRow < 0) return;
+    constexpr int kItemH = 32;
+    constexpr int kPad = 6;
+    constexpr int kRows = 7;  // six kinds + the gallery
+    const int width = 214;
+    const int height = kRows * kItemH + 2 * kPad;
+    int x = contextRect.right() + 4;
+    if (x + width > screenW - 4) x = contextRect.x - width - 4;
+    x = std::max(4, x);
+    int y = contextRect.y + kPad + contextSubmenuRow * kItemH;
+    const int bottom = screenH - metrics::taskbarH;
+    if (y + height > bottom) y = std::max(4, bottom - height);
+    contextSubRect = Rect{x, y, width, height};
+    contextSubRows.clear();
+    for (int i = 0; i < kRows; ++i)
+        contextSubRows.push_back(
+            Rect{x + kPad, y + kPad + i * kItemH, width - 2 * kPad, kItemH});
+    contextSubmenu = true;
+    contextSubHover = -1;
+    dirty = true;
+}
+
+int Manager::contextSubRowAt(int x, int y) const {
+    if (!contextSubmenu || !contextSubRect.contains(x, y)) return -1;
+    for (size_t i = 0; i < contextSubRows.size(); ++i)
+        if (contextSubRows[i].contains(x, y)) return int(i);
+    return -1;
+}
+
+// Submenu row -> the card it adds, or the gallery at the bottom. The menu is
+// already dismissed when this runs, exactly like applyContextAction.
+void Manager::applyContextSubAction(int index) {
+    switch (index) {
+        case 0: addWidget(WidgetKind::Clock); break;
+        case 1: addWidget(WidgetKind::Battery); break;
+        case 2: addWidget(WidgetKind::Calendar); break;
+        case 3: addWidget(WidgetKind::Weather); break;
+        case 4: addWidget(WidgetKind::DigitalClock); break;
+        case 5: addWidget(WidgetKind::SmartApps); break;
+        case 6:
+            openWidgetGallery();
+            return;
+        default: return;
+    }
+    saveDesktopLayout();
 }
 
 void Manager::applyContextAction(int index) {
@@ -1171,7 +1253,7 @@ void Manager::applyContextAction(int index) {
         if (index >= 0 && index < n) {
             const AppEntry app = contextRecents[size_t(index)];
             if (app.exec == kSettingsExec) {
-                openSettings();
+                launchShellApp(kSettingsExec);
                 return;
             }
             noteRecent(app.name, app.exec, app.icon, app.wmClass);
@@ -1180,18 +1262,13 @@ void Manager::applyContextAction(int index) {
         }
         const int m = ringFilesShown;
         if (index >= n && index < n + m) {
-            // A recent file opens the same way the desktop opens one: handed to
-            // xdg-open, which is the session's default handler. Reopening bumps
-            // it to the top of the list rather than leaving it where it was.
+            // A recent file opens the same way the desktop opens one: through
+            // openPathCommand, so folders use the bundled File Explorer and
+            // files go to the session's default handler. Reopening bumps it to
+            // the top of the list rather than leaving it where it was.
             const RecentFile& file = contextFiles[size_t(index - n)];
             noteRecentFile(file.name, file.path, file.icon, file.isDir);
-            std::string quoted = "'";
-            for (char ch : file.path) {
-                if (ch == '\'') quoted += "'\\''";
-                else quoted += ch;
-            }
-            quoted += "'";
-            launchApp("xdg-open " + quoted);
+            launchApp(openPathCommand(file.path));
             return;
         }
         const int p = n + m;
@@ -1250,19 +1327,24 @@ void Manager::applyContextAction(int index) {
             // A folder created from here is real and empty, so it is worth having
             // on screen straight away rather than only after the next restart.
             std::string made;
-            if (createDesktopFolder("New Folder", &made)) {
+            if (createDesktopFolder(i18n::tr("New Folder"), &made)) {
                 const std::string dir = desktopDir();
                 refreshDesktop(dir.empty() ? std::string() : dir + "/" + made);
             }
             return;
         }
-        if (index == row++) addWidget(WidgetKind::Clock);
-        else if (index == row++) addWidget(WidgetKind::Battery);
-        else if (index == row++) addWidget(WidgetKind::Calendar);
-        else if (index == row++) addWidget(WidgetKind::Weather);
-        else if (index == row++) addWidget(WidgetKind::DigitalClock);
-        else if (index == row++) addWidget(WidgetKind::SmartApps);
-        else if (index == row++) toggleDesktopNoOverlap();
+        if (index == row++) {
+            sortDesktop();
+            saveDesktopLayout();
+            return;
+        }
+        // The Widgets row opens its submenu; pressing it is intercepted before
+        // the menu closes, so this is only the fallback path.
+        if (index == row++) {
+            openContextSubmenu();
+            return;
+        }
+        if (index == row++) toggleDesktopNoOverlap();
         saveDesktopLayout();
         return;
     }
@@ -1607,6 +1689,23 @@ void Manager::handleOverlayPress(int x, int y, unsigned button, Time time) {
         return;
     }
     if (contextOpen) {
+        // The Widgets row opens its submenu in place instead of dismissing the
+        // menu, so a card can be picked without reopening the desktop menu.
+        if (button == Button1 && contextSubmenuRow >= 0 &&
+            contextRowAt(x, y) == contextSubmenuRow) {
+            openContextSubmenu();
+            return;
+        }
+        // A press inside the open submenu chooses a row; its padding is inert.
+        if (contextSubmenu) {
+            const int sub = (button == Button1) ? contextSubRowAt(x, y) : -1;
+            if (sub >= 0) {
+                closeOverlays();
+                applyContextSubAction(sub);
+                return;
+            }
+            if (contextSubRect.contains(x, y)) return;
+        }
         // Dismiss first, then act. An action that opens a dialog of its own -- the
         // folder rename field, the delete confirmation -- would otherwise be torn
         // down by the menu that launched it closing.
@@ -2004,9 +2103,9 @@ void Manager::endLaunchTileDrag(int x, int y) {
     dirty = true;
 }
 
-// Opens one desktop item: a launcher runs its Exec, anything else is handed to
-// the session's default handler (xdg-open), so folders open in the file manager
-// and files in whatever the desktop is configured to use.
+// Opens one desktop item: a launcher runs its Exec, anything else goes through
+// openPathCommand, so folders open in the bundled File Explorer and files in
+// whatever the desktop is configured to use.
 void Manager::openDesktopItem(const DesktopItem& item, const Rect& fromIcon) {
     // iOS-style launch: the icon starts growing into a window tile right away, so
     // the double-click feels answered before the process has even been forked.
@@ -2020,14 +2119,7 @@ void Manager::openDesktopItem(const DesktopItem& item, const Rect& fromIcon) {
     // Anything outside the session's desktop folder (a launcher, a dropped file)
     // counts as a recently opened thing, so the ring menu can show it again.
     noteRecentFile(item.name, item.path, item.icon, item.isDir);
-    // Single quote the path for the shell launchApp runs it through.
-    std::string quoted = "'";
-    for (char ch : item.path) {
-        if (ch == '\'') quoted += "'\\''";
-        else quoted += ch;
-    }
-    quoted += "'";
-    launchApp("xdg-open " + quoted);
+    launchApp(openPathCommand(item.path));
 }
 
 // Drag starts. The pointer grab we take here is what makes the drag stay

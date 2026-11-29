@@ -19,6 +19,10 @@ namespace {
 
 wm::Manager* g_manager = nullptr;
 
+void onReloadSettings(int) {
+    if (g_manager) g_manager->requestSettingsReload();
+}
+
 void onSignal(int) {
     // Async-signal-safe: the manager's poll() wakes with EINTR, notices the
     // flag and shuts down through its normal path.
@@ -152,6 +156,7 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
     std::signal(SIGHUP, onSignal);
+    std::signal(SIGUSR1, onReloadSettings);
 
     const int rc = manager.run(options);
     g_manager = nullptr;

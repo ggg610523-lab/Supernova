@@ -475,7 +475,187 @@ void main() {
 }
 )GLSL";
 
+const char* const kGlassVertexSrc = R"GLSL(
+#version 330 core
+layout(location = 0) in vec2 aPos;
+uniform mat4 uProj;
+uniform vec4 uRect;      // panel rect in screen pixels
+uniform vec4 uBackdrop;  // local scene crop: x, y, w, h in screen px
+uniform float uPad;      // shadow padding outside the panel
+out vec2 vLocalPx;
+out vec2 vScreenUV;
+void main() {
+    vec2 total = uRect.zw + vec2(uPad * 2.0);
+    vLocalPx = (aPos - 0.5) * total;
+    vec2 p = uRect.xy + uRect.zw * 0.5 + vLocalPx;
+    vec2 local = (p - uBackdrop.xy) / uBackdrop.zw;
+    vScreenUV = vec2(local.x, 1.0 - local.y);
+    gl_Position = uProj * vec4(p, 0.0, 1.0);
+}
+)GLSL";
+
+const char* const kGlassFragSrc = R"GLSL(
+#version 330 core
+in vec2 vLocalPx;
+in vec2 vScreenUV;
+out vec4 fragColor;
+
+uniform sampler2D uSharp;
+uniform sampler2D uBlurred;
+uniform vec2  uSize;
+uniform float uRadius;
+uniform vec4  uBackdrop;
+uniform float uRefract;
+uniform float uChroma;
+uniform float uEdgeHL;
+uniform float uSpec;
+uniform float uFresnel;
+uniform float uDistort;
+uniform float uAlpha;
+uniform float uSat;
+uniform float uTint;
+uniform float uZRadius;
+uniform float uBrightness;
+uniform float uShadowAlpha;
+uniform float uShadowSpread;
+uniform float uShadowOffY;
+uniform float uBevelMode;
+
+float rrSDF(vec2 p, vec2 b, float r) {
+    vec2 q = abs(p) - b + vec2(r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - r;
+}
+
+float bevelHeight(float d, float zR) {
+    if (d <= 0.0) return 0.0;
+    if (d >= zR) return zR;
+    return sqrt(d * (2.0 * zR - d));
+}
+
+float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+void main() {
+    vec2 half_ = uSize * 0.5;
+    float r = min(uRadius, min(half_.x, half_.y));
+    float sdf = rrSDF(vLocalPx, half_, r);
+
+    if (sdf > 0.0) {
+        float sdfShadow = rrSDF(vLocalPx - vec2(0.0, uShadowOffY), half_, r);
+        float d = max(sdfShadow - 1.0, 0.0);
+        float spread = max(uShadowSpread, 1.0);
+        float falloff = 1.0 / (spread * spread);
+        float outerShadow = exp(-d * d * falloff) * 0.65;
+        float contactShadow = exp(-d * 0.08 / max(spread * 0.04, 0.01)) * 0.35;
+        float shadow = (outerShadow + contactShadow) * uShadowAlpha;
+        fragColor = vec4(0.0, 0.0, 0.0, shadow);
+        return;
+    }
+
+    float mask = 1.0 - smoothstep(-1.5, 0.5, sdf);
+    float maxD = min(half_.x, half_.y);
+    float inside = -sdf;
+    float edge = smoothstep(maxD * 0.35, 0.0, inside);
+
+    float zR = uZRadius;
+    float e = 2.0;
+    float dC = inside;
+    float dR = -rrSDF(vLocalPx + vec2(e, 0.0), half_, r);
+    float dL = -rrSDF(vLocalPx - vec2(e, 0.0), half_, r);
+    float dU = -rrSDF(vLocalPx + vec2(0.0, e), half_, r);
+    float dD = -rrSDF(vLocalPx - vec2(0.0, e), half_, r);
+    float hC = bevelHeight(dC, zR);
+    float hR = bevelHeight(dR, zR);
+    float hL = bevelHeight(dL, zR);
+    float hU = bevelHeight(dU, zR);
+    float hD = bevelHeight(dD, zR);
+    vec2 hGrad = vec2(hR - hL, hU - hD) / (2.0 * e);
+    vec3 N = normalize(vec3(-hGrad, 1.0));
+
+    float depth = smoothstep(0.0, zR, inside);
+    vec2 pxToUV = vec2(1.0, -1.0) / uBackdrop.zw;
+    float ior = 1.5;
+    float refrPow = 1.0 - 1.0 / ior;
+    float thickness = hC * 2.0;
+    float thickNorm = thickness / max(zR * 2.0, 1.0);
+    vec2 refrPx;
+    if (uBevelMode < 0.5) {
+        vec2 exitRefr = hGrad * refrPow;
+        vec2 entryRefr = hGrad * refrPow;
+        vec2 throughRefr = entryRefr * thickNorm * 0.5;
+        refrPx = (exitRefr + entryRefr + throughRefr) * uRefract * 30.0;
+        vec2 centerDir = -vLocalPx / max(half_, vec2(1.0));
+        refrPx += centerDir * uRefract * 4.0 * depth;
+    } else {
+        refrPx = -vLocalPx * uRefract * depth * 0.35;
+    }
+    vec2 refr = refrPx * pxToUV;
+
+    vec2 ns = vLocalPx * 0.08;
+    vec2 absPxToUV = vec2(1.0) / uBackdrop.zw;
+    vec2 micro = (vec2(hash(ns), hash(ns + vec2(37.0))) - 0.5) * uDistort * 4.0 * absPxToUV;
+    float caS = uChroma * 18.0 * (edge * 0.7 + 0.3) * 2.0;
+    vec2 caD = N.xy * caS * pxToUV;
+    vec2 base = vScreenUV + refr + micro;
+
+    vec3 sharp = vec3(
+        texture(uSharp, base + caD).r,
+        texture(uSharp, base).g,
+        texture(uSharp, base - caD).b
+    );
+    vec3 blur = vec3(
+        texture(uBlurred, base + caD).r,
+        texture(uBlurred, base).g,
+        texture(uBlurred, base - caD).b
+    );
+    float edgeMix = (1.0 - edge * 0.15);
+    vec3 col = mix(sharp, blur, edgeMix);
+
+    col *= 1.0 + uBrightness;
+    float lum = dot(col, vec3(0.299, 0.587, 0.114));
+    col = mix(vec3(lum), col, 1.0 + uSat);
+    col = mix(col, col * vec3(0.92, 0.95, 1.05), uTint);
+    col *= 1.0 + 0.06 * depth;
+
+    float fres = pow(1.0 - abs(N.z), 4.0) * uFresnel;
+    vec3 V = vec3(0.0, 0.0, 1.0);
+    vec3 L1 = normalize(vec3(0.4, 0.7, 1.0));
+    vec3 H1 = normalize(L1 + V);
+    float sp1 = pow(max(dot(N, H1), 0.0), 90.0);
+    vec3 L2 = normalize(vec3(-0.3, -0.5, 1.0));
+    vec3 H2 = normalize(L2 + V);
+    float sp2 = pow(max(dot(N, H2), 0.0), 50.0) * 0.3;
+    vec3 L3 = normalize(vec3(0.1, 0.3, 1.0));
+    float spB = pow(max(dot(N, L3), 0.0), 6.0) * 0.1;
+    vec3 L4 = normalize(vec3(0.0, 0.9, 0.4));
+    vec3 H4 = normalize(L4 + V);
+    float sp4 = pow(max(dot(N, H4), 0.0), 120.0) * 0.6;
+    float totalSpec = (sp1 + sp2 + spB + sp4) * uSpec;
+
+    float borderWidth = 1.5;
+    float innerStroke = smoothstep(-borderWidth - 1.0, -borderWidth, sdf)
+                      * (1.0 - smoothstep(-1.0, 0.0, sdf));
+    float topBias = 0.5 + 0.5 * (-vLocalPx.y / half_.y);
+    innerStroke *= (0.4 + 0.6 * topBias);
+    float rim = edge * uEdgeHL * 0.22;
+    float innerGlow = smoothstep(5.0, 0.0, -sdf) * uEdgeHL * 0.15;
+    float envRefl = (N.y * 0.5 + 0.5) * fres * 0.08;
+
+    vec3 fin = col;
+    fin += vec3(totalSpec);
+    fin += vec3(rim + innerGlow);
+    fin += vec3(innerStroke * uEdgeHL * 0.55);
+    fin += vec3(envRefl);
+    fin = mix(fin, vec3(1.0), fres * 0.2);
+
+    float a = mask * uAlpha;
+    fragColor = vec4(fin * a, a);
+}
+)GLSL";
+
 // ------------------------------------------------------------------- helpers
+
 bool compileShader(GLenum type, const char* src, GLuint* out, std::string* error) {
     const GLuint shader = glCreateShader(type);
     if (!shader) {
@@ -592,7 +772,8 @@ void Compositor::shutdown() {
         if (blurProg_) glDeleteProgram(blurProg_);
         if (wallProg_) glDeleteProgram(wallProg_);
         if (genieProg_) glDeleteProgram(genieProg_);
-        prog_ = batchProg_ = blurProg_ = wallProg_ = genieProg_ = 0;
+        if (glassProg_) glDeleteProgram(glassProg_);
+        prog_ = batchProg_ = blurProg_ = wallProg_ = genieProg_ = glassProg_ = 0;
         batchVao_ = batchVbo_ = 0;
         if (meshVao_) glDeleteVertexArrays(1, &meshVao_);
         if (meshVbo_) glDeleteBuffers(1, &meshVbo_);
@@ -621,6 +802,7 @@ void Compositor::shutdown() {
         delFbo(wallFbo_);
         delFbo(halfFboA_);
         delFbo(halfFboB_);
+        releaseGlassTargets();
         for (auto& kv : bound_) {
             if (kv.second.glxPix) glXDestroyPixmap(dpy_, kv.second.glxPix);
         }
@@ -856,6 +1038,7 @@ bool Compositor::buildShaders(std::string* error) {
     if (!linkProgram(kVertexSrc, kBlurSrc, &blurProg_, error)) return false;
     if (!linkProgram(kVertexSrc, kWallpaperSrc, &wallProg_, error)) return false;
     if (!linkProgram(kGenieVertSrc, kGenieFragSrc, &genieProg_, error)) return false;
+    if (!linkProgram(kGlassVertexSrc, kGlassFragSrc, &glassProg_, error)) return false;
 
     const auto loc = [this](const char* n) { return glGetUniformLocation(prog_, n); };
     uProj_ = loc("uProj");
@@ -900,6 +1083,34 @@ bool Compositor::buildShaders(std::string* error) {
     bBlur_ = bloc("uBlur");
     bPivot_ = bloc("uPivot");
     bRot_ = bloc("uRot");
+
+    const auto gloc = [this](const char* n) { return glGetUniformLocation(glassProg_, n); };
+    lProj_ = gloc("uProj");
+    lRect_ = gloc("uRect");
+    lSize_ = gloc("uSize");
+    lBackdrop_ = gloc("uBackdrop");
+    lPad_ = gloc("uPad");
+    lRadius_ = gloc("uRadius");
+    lOpacity_ = gloc("uAlpha");
+    lSharp_ = gloc("uSharp");
+    lBlurred_ = gloc("uBlurred");
+    lRefract_ = gloc("uRefract");
+    lChroma_ = gloc("uChroma");
+    lEdgeHL_ = gloc("uEdgeHL");
+    lSpec_ = gloc("uSpec");
+    lFresnel_ = gloc("uFresnel");
+    lDistort_ = gloc("uDistort");
+    lZRadius_ = gloc("uZRadius");
+    lSat_ = gloc("uSat");
+    lBrightness_ = gloc("uBrightness");
+    lBevelMode_ = gloc("uBevelMode");
+    lTint_ = gloc("uTint");
+    lShadowA_ = gloc("uShadowAlpha");
+    lShadowSpread_ = gloc("uShadowSpread");
+    lShadowOffY_ = gloc("uShadowOffY");
+    glUseProgram(glassProg_);
+    glUniform1i(lSharp_, 0);
+    glUniform1i(lBlurred_, 1);
 
     // Every program shares the vertex shader, so each needs the rotation pivot
     // and angle initialised to the identity or its quads collapse to a point.
@@ -1437,6 +1648,191 @@ void Compositor::drawAcrylic(const Rect& r, float radius, const Color& tint, flo
              Color{}, border, tintAmount, saturation, 0.f, 0.f, 0.f, -1.0e9f, 0.f, 0.f);
 }
 
+Compositor::GlassTarget* Compositor::glassTargetFor(int w, int h) {
+    for (auto& t : glassTargets_) {
+        if (t.w == w && t.h == h) return &t;
+    }
+    GlassTarget t;
+    t.w = w;
+    t.h = h;
+    const auto make = [](GLuint& tex, GLuint& fbo, int w, int h) {
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        return glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    };
+    if (make(t.bgTex, t.bgFbo, w, h) != GL_FRAMEBUFFER_COMPLETE ||
+        make(t.blurATex, t.blurAFbo, w, h) != GL_FRAMEBUFFER_COMPLETE ||
+        make(t.blurBTex, t.blurBFbo, w, h) != GL_FRAMEBUFFER_COMPLETE) {
+        const auto del = [](GLuint& tex, GLuint& fbo) {
+            if (tex) glDeleteTextures(1, &tex);
+            if (fbo) glDeleteFramebuffers(1, &fbo);
+            tex = fbo = 0;
+        };
+        del(t.bgTex, t.bgFbo);
+        del(t.blurATex, t.blurAFbo);
+        del(t.blurBTex, t.blurBFbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        return nullptr;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glassTargets_.push_back(t);
+    return &glassTargets_.back();
+}
+
+void Compositor::releaseGlassTargets() {
+    for (auto& t : glassTargets_) {
+        if (t.bgTex) glDeleteTextures(1, &t.bgTex);
+        if (t.blurATex) glDeleteTextures(1, &t.blurATex);
+        if (t.blurBTex) glDeleteTextures(1, &t.blurBTex);
+        if (t.bgFbo) glDeleteFramebuffers(1, &t.bgFbo);
+        if (t.blurAFbo) glDeleteFramebuffers(1, &t.blurAFbo);
+        if (t.blurBFbo) glDeleteFramebuffers(1, &t.blurBFbo);
+    }
+    glassTargets_.clear();
+}
+
+void Compositor::drawLiquidGlass(const Rect& r, const LiquidGlassParams& p) {
+    if (!prog_ || !blurProg_ || !glassProg_ || !wallTex_ || r.empty()) return;
+    flushBatch();
+
+    float radius = p.cornerRadius;
+    float opacity = p.opacity;
+    float zRadius = p.zRadius;
+    float shadowSpread = p.shadowSpread;
+    float brightness = p.brightness;
+    if (p.button) {
+        if (p.pressed) {
+            zRadius *= 0.8f;
+            shadowSpread *= 1.2f;
+        } else if (p.hovered) {
+            brightness += 0.2f;
+        }
+    }
+
+    constexpr int kPad = 20;
+    const int cx = r.x - kPad;
+    const int cy = r.y - kPad;
+    const int cw = r.w + kPad * 2;
+    const int ch = r.h + kPad * 2;
+    if (cw <= 0 || ch <= 0) return;
+
+    GLint prevFbo = 0;
+    GLint prevViewport[4] = {0, 0, width_, height_};
+    GLfloat prevClear[4] = {0.f, 0.f, 0.f, 0.f};
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    glGetIntegerv(GL_VIEWPORT, prevViewport);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, prevClear);
+    const GLboolean scissorWas = glIsEnabled(GL_SCISSOR_TEST);
+    GlassTarget* t = glassTargetFor(cw, ch);
+    if (!t) return;
+    if (scissorWas) glDisable(GL_SCISSOR_TEST);
+
+    float cropProj[16];
+    orthoMatrix(cropProj, cw, ch);
+
+    // The web renderer fills the local scene white, then paints the root's
+    // children into it before cropping. Our scene is already in the
+    // framebuffer, so fill the crop white and copy the in-bounds intersection
+    // into it. Outside the output is white, exactly like _prepareSceneCanvas().
+    const int sx0 = std::max(0, cx);
+    const int sy0 = std::max(0, cy);
+    const int sx1 = std::min(width_, cx + cw);
+    const int sy1 = std::min(height_, cy + ch);
+    glBindFramebuffer(GL_FRAMEBUFFER, t->bgFbo);
+    glViewport(0, 0, cw, ch);
+    glClearColor(1.f, 1.f, 1.f, 1.f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBindFramebuffer(GL_FRAMEBUFFER, t->blurAFbo);
+    glViewport(0, 0, cw, ch);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (sx1 > sx0 && sy1 > sy0) {
+        const int dx = sx0 - cx;
+        const int dy = (cy + ch) - sy1;
+        const int srcX = sx0;
+        const int srcY = height_ - sy1;
+        const int sw = sx1 - sx0;
+        const int sh = sy1 - sy0;
+        glBindFramebuffer(GL_FRAMEBUFFER, GLuint(prevFbo));
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, t->bgTex);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, dx, dy, srcX, srcY, sw, sh);
+        glBindTexture(GL_TEXTURE_2D, t->blurATex);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, dx, dy, srcX, srcY, sw, sh);
+    }
+    glClearColor(prevClear[0], prevClear[1], prevClear[2], prevClear[3]);
+
+    if (p.blurAmount > 0.f) {
+        const float spread = p.blurAmount * 2.5f;
+        glUseProgram(blurProg_);
+        glUniformMatrix4fv(glGetUniformLocation(blurProg_, "uProj"), 1, GL_FALSE, cropProj);
+        glUniform4f(glGetUniformLocation(blurProg_, "uRect"), 0.f, 0.f, float(cw),
+                    float(ch));
+        glUniform1i(glGetUniformLocation(blurProg_, "uTex"), 0);
+        for (int i = 0; i < 6; ++i) {
+            glBindFramebuffer(GL_FRAMEBUFFER, t->blurBFbo);
+            glBindTexture(GL_TEXTURE_2D, t->blurATex);
+            glUniform2f(uBlurDir_, spread / float(cw), 0.f);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+            glBindFramebuffer(GL_FRAMEBUFFER, t->blurAFbo);
+            glBindTexture(GL_TEXTURE_2D, t->blurBTex);
+            glUniform2f(uBlurDir_, 0.f, spread / float(ch));
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, GLuint(prevFbo));
+    glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+    glEnable(GL_BLEND);
+    glUseProgram(glassProg_);
+    glBindVertexArray(vao_);
+    glUniformMatrix4fv(lProj_, 1, GL_FALSE, proj_);
+    glUniform4f(lRect_, float(r.x), float(r.y), float(r.w), float(r.h));
+    glUniform2f(lSize_, float(r.w), float(r.h));
+    glUniform4f(lBackdrop_, float(cx), float(cy), float(cw), float(ch));
+    glUniform1f(lPad_, float(kPad));
+    glUniform1f(lRadius_, radius);
+    glUniform1f(lOpacity_, opacity);
+    glUniform1f(lRefract_, p.refraction);
+    glUniform1f(lChroma_, p.chromAberration);
+    glUniform1f(lEdgeHL_, p.edgeHighlight);
+    glUniform1f(lSpec_, p.specular);
+    glUniform1f(lFresnel_, p.fresnel);
+    glUniform1f(lDistort_, p.distortion);
+    glUniform1f(lZRadius_, zRadius);
+    glUniform1f(lSat_, p.saturation);
+    glUniform1f(lBrightness_, brightness);
+    glUniform1f(lTint_, p.tintStrength);
+    glUniform1f(lShadowA_, p.shadowOpacity);
+    glUniform1f(lShadowSpread_, shadowSpread);
+    glUniform1f(lShadowOffY_, p.shadowOffsetY);
+    glUniform1f(lBevelMode_, p.bevelMode);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, t->bgTex);
+    glUniform1i(lSharp_, 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, t->blurATex);
+    glUniform1i(lBlurred_, 1);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, halfA_);
+    glActiveTexture(GL_TEXTURE0);
+    if (scissorWas) glEnable(GL_SCISSOR_TEST);
+
+    batchProgramBound_ = false;
+    mainProgramBound_ = false;
+    ++drawsThisFrame_;
+    ++drawsByMode_[6];
+}
+
 void Compositor::drawTex(GLuint tex, const Rect& dst, float radius, const Color& tint,
                          float opacity, bool textureColor, bool textureAlpha) {
     if (!tex || dst.empty()) return;
@@ -1533,7 +1929,7 @@ void Compositor::drawWindow(const WindowSprite& s) {
     glUniform4f(uColor_, caption.r, caption.g, caption.b, caption.a);
     glUniform4f(uColor2_, glyph.r, glyph.g, glyph.b, glyph.a);
     glUniform4f(uBorder_, border.r, border.g, border.b, border.a);
-    glUniform4f(uShadow_, shadow.r, shadow.g, shadow.b, shadow.a * s.opacity);
+    glUniform4f(uShadow_, shadow.r, shadow.g, shadow.b, shadow.a * s.opacity * s.shadowScale);
     glUniform4f(uClose_, theme::kCloseHover.r, theme::kCloseHover.g, theme::kCloseHover.b, 1.f);
 
     const bool hasTex = s.tex.valid();

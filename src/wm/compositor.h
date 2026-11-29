@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "liquidglass.h"
 #include "text.h"
 #include "theme.h"
 #include "util.h"
@@ -52,7 +53,8 @@ struct WindowSprite {
     // its body as Mica (blurred wallpaper) so translucent content reads as glass.
     bool glass = false;
     float opacity = 1.0f;
-    float attention = 0.0f;  // 0..1 flash for _NET_WM_STATE_DEMANDS_ATTENTION
+    float shadowScale = 1.0f;  // client-side decorated windows get a lighter drop shadow
+    float attention = 0.0f;    // 0..1 flash for _NET_WM_STATE_DEMANDS_ATTENTION
     // Caption button state, in layout order from the right edge. The hovers are
     // 0..1 amounts (the shader mixes by them), so a hover can fade in and out.
     float closeHover = 0.0f, closePress = 0.0f;
@@ -140,6 +142,13 @@ public:
     // alone, higher values make its colour pop (the Windows 11 web clone uses 3).
     void drawAcrylic(const Rect& r, float radius, const Color& tint, float tintAmount,
                      const Color& border, float opacity = 1.0f, float saturation = 1.45f);
+    // Optically thick glass: the taskbar and widget surfaces use this instead of
+    // acrylic when the Liquid glass setting is on. It samples both the sharp and
+    // blurred wallpaper with a rounded-rect bevel, refraction, chromatic
+    // aberration and a Fresnel/specular rim. Tint is mixed in by `tintAmount`
+    // (0 = clear glass, 1 = the old opaque acrylic colour).
+    void drawLiquidGlass(const Rect& r,
+                         const LiquidGlassParams& params = LiquidGlassParams());
     void drawTex(GLuint tex, const Rect& dst, float radius, const Color& tint,
                  float opacity, bool textureColor, bool textureAlpha);
     // Same as drawTex(), but samples a sub-rect of the texture. The UVs are
@@ -236,6 +245,15 @@ private:
     GLuint batchProg_ = 0;  // the same body driven by per-vertex attributes
     GLuint blurProg_ = 0;   // separable blur used for acrylic / Mica
     GLuint wallProg_ = 0;   // procedural Windows 11 wallpaper
+    GLuint glassProg_ = 0;
+    struct GlassTarget {
+        GLuint bgTex = 0, blurATex = 0, blurBTex = 0;
+        GLuint bgFbo = 0, blurAFbo = 0, blurBFbo = 0;
+        int w = 0, h = 0;
+    };
+    std::vector<GlassTarget> glassTargets_;
+    GlassTarget* glassTargetFor(int w, int h);
+    void releaseGlassTargets();  // liquid glass (taskbar / widgets)
     GLuint vao_ = 0;
     GLuint vbo_ = 0;
     GLuint batchVao_ = 0;
@@ -257,6 +275,11 @@ private:
     GLint uArc_ = -1, uThick_ = -1;
     GLint uBlurDir_ = -1, uWallRes_ = -1;
     GLint uPivot_ = -1, uRot_ = -1;
+    GLint lProj_ = -1, lRect_ = -1, lSize_ = -1, lBackdrop_ = -1, lPad_ = -1;
+    GLint lRadius_ = -1, lOpacity_ = -1, lSharp_ = -1, lBlurred_ = -1;
+    GLint lRefract_ = -1, lChroma_ = -1, lEdgeHL_ = -1, lSpec_ = -1, lFresnel_ = -1;
+    GLint lDistort_ = -1, lZRadius_ = -1, lSat_ = -1, lBrightness_ = -1, lBevelMode_ = -1;
+    GLint lTint_ = -1, lShadowA_ = -1, lShadowSpread_ = -1, lShadowOffY_ = -1;
     float proj_[16] = {};
 
     // Wallpaper (a decoded photo when one is available, otherwise the
