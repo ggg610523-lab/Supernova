@@ -135,7 +135,10 @@ void Manager::onPointerMotion(double dx, double dy) {
     pointerY = y;
 
     if (lockScreen && lockScreen->active()) {
-        lockScreen->pointerMove(x, y);
+        // Control Centre floats above the lock surface (iOS keeps it reachable
+        // while locked), so its tiles keep their hover while the panel is up.
+        if (ccOpen) updateCcHover(x, y);
+        else lockScreen->pointerMove(x, y);
         dirty = true;
         requestFrame();
         return;
@@ -226,7 +229,21 @@ void Manager::onPointerButton(unsigned button, bool pressed, uint32_t time) {
     }
 
     if (lockScreen && lockScreen->active()) {
+        // Control Centre is the one shell surface above the lock screen; while
+        // its panel is open it owns the pointer instead.
+        if (ccOpen) {
+            if (pressed) {
+                handleOverlayPress(x, y, button, time);
+            } else if (ccDrag >= 0) {
+                updateCcDrag(x, y);
+                endCcDrag();
+            }
+            dirty = true;
+            requestFrame();
+            return;
+        }
         lockScreen->pointerButton(x, y, button, pressed);
+        if (pressed && lockScreen->takeControlCentreRequest()) toggleControlCenter();
         dirty = true;
         requestFrame();
         return;
@@ -274,7 +291,8 @@ void Manager::onPointerButton(unsigned button, bool pressed, uint32_t time) {
     const int edge = hitEdge(x, y, &edgeClient);
     Client* chromeClient = chromeAt(x, y);
     const bool shell = overlayOpen() || settingsOpen || modeSwitching || modDrag ||
-                       overTaskbar || chromeClient || edge != 0;
+                       overTaskbar || chromeClient || edge != 0 ||
+                       notifications.contains(x, y);
     if (traceInput()) {
         log("press b%u at (%d,%d) screen=%dx%d taskbar=%d overlay=%d chrome=%p edge=%d "
             "shell=%d",
@@ -357,13 +375,19 @@ void Manager::onKey(uint32_t keycode, uint32_t modifiers, bool pressed) {
     if (n > 0) typed.assign(buf, size_t(n));
 
     if (lockScreen && lockScreen->active()) {
+        // Control Centre over the lock screen answers Escape and swallows the
+        // rest, so typing cannot raise the passcode sheet behind the panel.
+        if (ccOpen) {
+            if (pressed && sym == XK_Escape) closeOverlays();
+            requestFrame();
+            return;
+        }
         if (pressed && lockScreen->handleKey(uint32_t(sym), typed, true)) dirty = true;
         requestFrame();
         return;
     }
     if (pressed && (modifiers & Mod4Mask) && (sym == XK_l || sym == XK_L)) {
-        lockScreen->start(LockScreen::Mode::Lock);
-        requestSessionLock();
+        lockNow();
         requestFrame();
         return;
     }
@@ -422,6 +446,11 @@ void Manager::onShellButtonPress(int x, int y, unsigned button, Time time, unsig
     // The mode transition splash swallows input while it plays so a stray click
     // cannot land on a shell that is about to be replaced.
     if (modeSwitching) return;
+    // A click on a banner dismisses it, exactly like tapping an iOS notification.
+    if (button == Button1 && notifications.dismissAt(x, y, 2)) {
+        dirty = true;
+        return;
+    }
     // Settings is modal in both shells, and it owns the pointer while it is up.
     if (settingsOpen) {
         handleSettingsPress(x, y, button);

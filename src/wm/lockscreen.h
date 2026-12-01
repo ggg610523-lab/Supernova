@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "liquidglass.h"
 #include "util.h"
 
 namespace wm {
@@ -58,8 +59,15 @@ public:
     // A controller's d-pad/left stick. Returns true when it changed the screen.
     bool controllerNav(int dx, int dy, bool activate, bool back);
 
+    // The lock screen's one live shortcut: its Control Centre button, which
+    // the shell turns into the real Control Centre panel over the lock surface.
+    // Returns true once per press and clears the request.
+    bool takeControlCentreRequest();
+
+    // `liquidGlass` and `glass` come from the shell so the passcode keypad uses
+    // the same glass shader (and the same tuned values) as every other control.
     void draw(Compositor& comp, Text& text, IconStore& icons, int screenW, int screenH,
-              bool tablet);
+              bool tablet, bool liquidGlass, const GlassSettings& glass);
 
 private:
     struct Impl;

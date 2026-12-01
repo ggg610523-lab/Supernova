@@ -2932,6 +2932,11 @@ void Manager::drawTabletDrawer(float a) {
     // drawer rather than washed out under a panel colour.
     comp.drawAcrylic(Rect{0, 0, screenW, screenH}, 0.f, theme::kLaunchTint, 0.0f,
                      Color{0.f, 0.f, 0.f, 0.f}, a, 1.0f);
+    // The Launchpad blurs only the wallpaper because nothing is painted under it.
+    // The drawer, however, is drawn over the home screen, so a pure blur leaves
+    // the icons and labels behind it showing through as ghost glyphs. A wash over
+    // the blur hides those shapes while keeping the wallpaper's colour.
+    comp.drawRect(Rect{0, 0, screenW, screenH}, 0.f, theme::kTabletSplash, 0.46f * a);
     comp.drawGradient(Rect{0, 0, screenW, std::max(1, screenH * 2 / 5)}, 0.f,
                       theme::kTabletDrawerScrimTop,
                       Color{theme::kTabletDrawerScrimTop.r, theme::kTabletDrawerScrimTop.g,

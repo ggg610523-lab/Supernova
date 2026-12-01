@@ -213,18 +213,31 @@ void Manager::render() {
             const double p = clamp01((nowMs() - g.start) / double(std::max(1, g.ms)));
             if (p >= 1.0) continue;
             // Ease-out cubic and a shrink toward the centre, the way macOS
-            // dismisses a window; the fade rides the same curve.
+            // dismisses a window; the fade rides the same curve. The widget
+            // gallery is a sheet, so it instead drops away from the desktop
+            // with an accelerating slide -- no centre shrink, its full width
+            // held to the end -- which is a different gesture from an app
+            // window closing.
             const double e = easeOutCubic(p);
             WindowSprite s;
             s.tex = g.tex;
-            const double sw = g.frame.w * (1.0 - 0.10 * e);
-            const double sh = g.frame.h * (1.0 - 0.10 * e);
-            s.frame = Rect{int(std::lround(g.frame.x + (g.frame.w - sw) / 2)),
-                           int(std::lround(g.frame.y + (g.frame.h - sh) / 2)),
-                           int(std::lround(sw)), int(std::lround(sh))};
-            s.radius = float(metrics::kRadius);
-            s.opacity = g.from * float(1.0 - e);
-            s.shadowScale = 0.5f;
+            if (g.sheet) {
+                const double drop = g.frame.h * 0.14 * p * p;
+                s.frame = Rect{g.frame.x, int(std::lround(g.frame.y + drop)),
+                               g.frame.w, g.frame.h};
+                s.radius = float(metrics::kRadius);
+                s.opacity = g.from * float(1.0 - p * p);
+                s.shadowScale = 0.35f;
+            } else {
+                const double sw = g.frame.w * (1.0 - 0.10 * e);
+                const double sh = g.frame.h * (1.0 - 0.10 * e);
+                s.frame = Rect{int(std::lround(g.frame.x + (g.frame.w - sw) / 2)),
+                               int(std::lround(g.frame.y + (g.frame.h - sh) / 2)),
+                               int(std::lround(sw)), int(std::lround(sh))};
+                s.radius = float(metrics::kRadius);
+                s.opacity = g.from * float(1.0 - e);
+                s.shadowScale = 0.5f;
+            }
             comp.drawWindow(s);
         }
     }
@@ -256,7 +269,11 @@ void Manager::render() {
     // The tablet status bar and home indicator float above an open app, the way
     // iOS keeps them over the app that is running.
     if (on(kLayTablet) && tabletAnim > 0.001) drawTabletChrome();
-    if (on(kLayCC) && (ccOpen || ccAnim > 0.0)) drawControlCenter();
+    const bool locked = lockScreen && lockScreen->active();
+    // While the lock surface is up it is painted last and owns the screen, so
+    // Control Centre is drawn after it instead of here (see below). Either way
+    // it is the real panel; only the stacking changes.
+    if (on(kLayCC) && (ccOpen || ccAnim > 0.0) && !locked) drawControlCenter();
     // Settings is a shell-owned modal: above Control Centre, below the desktop's
     // delete/rename dialogs and the mode-transition splash.
     if (on(kLayCC) && (settingsOpen || settingsAnim > 0.0)) drawSettings();
@@ -268,10 +285,18 @@ void Manager::render() {
     }
     // The mode transition splash owns the whole screen, so it is painted last.
     if (on(kLayTablet) && modeSwitching) drawTabletSplash();
+    // iOS banners float over every shell surface; the lock screen is the one
+    // thing that still outranks them.
+    drawNotifications();
     // The login/lock surface is the final authority: nothing behind it is
     // actionable, and the same layout serves desktop and tablet.
-    if (lockScreen && lockScreen->active())
-        lockScreen->draw(comp, text, icons, screenW, screenH, tabletAnim > 0.5);
+    if (locked) {
+        lockScreen->draw(comp, text, icons, screenW, screenH, tabletAnim > 0.5,
+                         liquidGlass, glass);
+        // iOS keeps Control Centre reachable from the lock screen, so its panel
+        // is the one shell surface allowed to sit above the lock layout.
+        if (on(kLayCC) && (ccOpen || ccAnim > 0.0)) drawControlCenter();
+    }
     if (opts->stats) drawStats();
 }
 
@@ -2094,13 +2119,34 @@ const Rect cell = grow(ringPowerRects[i]);
             const double hv = idx < ctxHover.size() ? ctxHover[idx] : 0.0;
             const int glyph = std::max(16, metrics::kRingIcon - 22);
             const Rect ibox{cell.x + (cell.w - glyph) / 2, cell.y + 9, glyph, glyph};
-            // A greyish disc behind the glyph, sized to sit between the glyph and
-            // its label -- the label must never run into the circle. The disc
-            // deepens when the button is hovered.
+            // A disc behind the glyph, sized to sit between the glyph and its
+            // label -- the label must never run into the circle. With Liquid
+            // Glass on, the disc is a real glass button: it refracts the ring
+            // panel under it and brightens on hover, exactly like the Control
+            // Centre buttons. The flat wash remains for the non-glass theme.
             const int d = glyph + 4;
             const Rect disc{cell.x + (cell.w - d) / 2, ibox.y + (glyph - d) / 2, d, d};
-            comp.drawRect(disc, float(d) * 0.5f,
-                          mixColor(theme::kRingGlyph, theme::kRingGlyphHover, hv), a);
+            if (liquidGlass) {
+                LiquidGlassParams gp;
+                gp.blurAmount = glass.blur;
+                gp.refraction = glass.refraction;
+                gp.chromAberration = glass.chromAberration;
+                gp.edgeHighlight = glass.edgeHighlight;
+                gp.specular = glass.specular;
+                gp.fresnel = glass.fresnel;
+                gp.zRadius = glass.zRadius;
+                gp.saturation = glass.saturation;
+                gp.brightness = glass.brightness;
+                gp.cornerRadius = float(d) * 0.5f;
+                gp.opacity = a;
+                gp.shadowOpacity = glass.shadowOpacity * 0.35f;
+                gp.button = true;
+                gp.hovered = hv > 0.01;
+                comp.drawLiquidGlass(disc, gp);
+            } else {
+                comp.drawRect(disc, float(d) * 0.5f,
+                              mixColor(theme::kRingGlyph, theme::kRingGlyphHover, hv), a);
+            }
             if (!drawAppIcon(ibox, kPowerGlyph[i], kPowerGlyph[i], float(glyph) * 0.22f,
                              float(a), IconTheme::Shell))
                 drawAppTile(ibox, kPowerLabel[i], float(glyph) * 0.22f,
@@ -2285,6 +2331,116 @@ void Manager::drawTaskView() {
     }
     drawTextCentered(i18n::tr("Task view"), 20, Weight::Medium, theme::kText,
                      Rect{0, 18, screenW, 34});
+}
+
+// iOS-style notification banners.
+//
+// The newest banner owns the front of the deck and the older arrivals tuck in
+// behind it, each one a rung lower and a little narrower. Everything rides the
+// same 0..1 progress the notification centre advances: a drop from above the
+// screen edge, a slight settle, and a lift away on dismissal. The cards are
+// only state, so the same paint runs over the desktop, an app or the tablet
+// home screen; the lock screen is painted after them and covers them.
+void Manager::drawNotifications() {
+    std::vector<Rect> hits;
+    std::vector<std::uint32_t> ids;
+    // The lock surface owns the screen: banners are not actionable and must not
+    // be left floating over the passcode field.
+    if ((lockScreen && lockScreen->active()) || notifications.empty()) {
+        notifications.setHitRects(std::move(hits), std::move(ids));
+        return;
+    }
+
+    const auto& items = notifications.items();
+    const int cardW = std::min(400, std::max(260, screenW - 28));
+    const int margin = 14;
+    const int top = tabletMode ? metrics::kTabletStatusH + 10 : 14;
+    const float radius = 22.0f;
+
+    // Oldest first so the newest card lands on top of the deck. The animation
+    // offsets are applied per card, which keeps the stack coherent while one
+    // banner arrives or leaves.
+    for (size_t i = 0; i < items.size(); ++i) {
+        const NotificationItem& n = items[i];
+        const size_t rank = items.size() - 1 - i;  // 0 = newest
+        const bool hasBody = !n.body.empty();
+        const int cardH = hasBody ? 78 : 60;
+
+        const float appear = float(easeOutCubic(n.appear));
+        const float lift = n.vanish * n.vanish;
+        const float alpha = appear * (1.0f - lift);
+        if (alpha <= 0.004f) continue;
+
+        const float slot = std::max(0.0f, n.slot);
+        const int inset = int(std::lround(slot * 7.0f));
+        const int y = top + int(std::lround(slot * 10.0f)) -
+                      int(std::lround((1.0 - appear) * 46.0)) -
+                      int(std::lround(lift * 52.0));
+        const Rect card{screenW - margin - cardW + inset, y, cardW - inset * 2, cardH};
+
+        // A soft shadow under the card so it reads as floating over the app
+        // instead of being painted onto it.
+        for (int s = 1; s <= 15; ++s) {
+            const float t = float(s) / 16.0f;
+            comp.drawRect(Rect{card.x + 5, card.y + card.h - 4 + s, card.w - 10, 1}, 0.f,
+                          Color{0.f, 0.f, 0.f, 1.f}, 0.15f * alpha * (1.f - t) * (1.f - t));
+        }
+
+        if (liquidGlass) {
+            LiquidGlassParams gp;
+            gp.blurAmount = glass.blur;
+            gp.refraction = glass.refraction;
+            gp.chromAberration = glass.chromAberration;
+            gp.edgeHighlight = glass.edgeHighlight;
+            gp.specular = glass.specular;
+            gp.fresnel = glass.fresnel;
+            gp.zRadius = glass.zRadius;
+            gp.saturation = glass.saturation;
+            gp.brightness = glass.brightness;
+            gp.cornerRadius = radius;
+            gp.opacity = alpha;
+            gp.shadowOpacity = 0.f;
+            comp.drawLiquidGlass(card, gp);
+            // The glass shows the wallpaper; a light wash keeps a message read-
+            // able over a busy one, exactly like an iOS banner's material.
+            comp.drawRect(card, radius,
+                          theme::isLight() ? Color{1.f, 1.f, 1.f, 0.52f}
+                                           : Color{0.f, 0.f, 0.f, 0.42f},
+                          alpha);
+        } else {
+            comp.drawAcrylic(card, radius, theme::kTaskbarTint, theme::kTaskbarTintOpacity,
+                             theme::kShellLine, alpha, theme::kTaskbarSaturate);
+        }
+
+        const int iconSize = hasBody ? 38 : 34;
+        const Rect icon{card.x + 13, card.y + (card.h - iconSize) / 2, iconSize, iconSize};
+        if (!drawAppIcon(icon, n.appIcon, n.appName, iconSize * 0.28f, alpha)) {
+            comp.drawRect(icon, iconSize * 0.28f, tileTint(n.appName), alpha);
+            std::string initial = "?";
+            if (!n.appName.empty()) initial.assign(1, n.appName[0]);
+            drawTextCentered(initial, int(iconSize * 0.46), Weight::Bold,
+                             Color{1.f, 1.f, 1.f, 0.92f}, icon);
+        }
+
+        const int tx = icon.right() + 11;
+        const int maxW = std::max(40, card.right() - tx - 14);
+        const int appPx = 12, titlePx = 14, bodyPx = 13;
+        drawTextAt(ellipsize(text, n.appName, appPx, maxW), appPx, Weight::Medium,
+                   theme::kTextMuted, tx, card.y + 9);
+        drawTextAt(ellipsize(text, n.summary, titlePx, maxW), titlePx, Weight::Bold,
+                   theme::kText, tx, card.y + 25);
+        if (hasBody)
+            drawTextAt(ellipsize(text, n.body, bodyPx, maxW), bodyPx, Weight::Regular,
+                       theme::kTextMuted, tx, card.y + 47);
+
+        // Only the front card is a click target; a press on the stack dismisses
+        // the newest message and lets the next one step forward.
+        if (rank == 0 && !n.closing && n.appear > 0.2f) {
+            hits.push_back(card);
+            ids.push_back(n.id);
+        }
+    }
+    notifications.setHitRects(std::move(hits), std::move(ids));
 }
 
 }  // namespace wm

@@ -149,11 +149,17 @@ struct LockScreen::Impl {
     bool pointerDown = false;
     int pressX = 0;
     int pressY = 0;
+    // The Control Centre button in the lock controls row, and its one-shot
+    // request flag. The panel itself lives in the shell; this only asks for it.
+    Rect ccButton;
+    bool ccRequested = false;
     Rect fieldRect;
     Rect unlockRect;
     Rect cancelRect;
     Rect keypadToggleRect;
     Rect keyRects[12];
+    // Which keypad circle the pointer is over, for the glass button highlight.
+    int hoverKey = -1;
     Rect powerButton;
     bool powerMenu = false;
     std::vector<Rect> userRects;
@@ -319,6 +325,7 @@ struct LockScreen::Impl {
         closeStart = 0.0;
         pointerDown = false;
         powerMenu = false;
+        hoverKey = -1;
         password.clear();
         error.clear();
         typedError.clear();
@@ -457,6 +464,12 @@ bool LockScreen::handleKey(uint32_t sym, const std::string& typed, bool pressed)
     return handleText(typed);
 }
 
+bool LockScreen::takeControlCentreRequest() {
+    const bool want = impl_->ccRequested;
+    impl_->ccRequested = false;
+    return want;
+}
+
 bool LockScreen::controllerNav(int dx, int dy, bool activate, bool back) {
     if (!impl_->active || impl_->closing) return false;
     if (!impl_->credentialSheet) {
@@ -498,6 +511,13 @@ void LockScreen::pointerMove(int x, int y) {
         for (size_t i = 0; i < impl_->userRects.size(); ++i)
             if (impl_->userRects[i].contains(x, y)) impl_->hoverUser = int(i);
     }
+    // The glass keypad highlights under the pointer the way the shell's other
+    // button-mode glass does.
+    impl_->hoverKey = -1;
+    if (impl_->credentialSheet && impl_->keypad) {
+        for (int i = 0; i < 12; ++i)
+            if (impl_->keyRects[i].contains(x, y)) impl_->hoverKey = i;
+    }
 }
 
 bool LockScreen::pointerButton(int x, int y, unsigned button, bool pressed) {
@@ -536,6 +556,13 @@ bool LockScreen::pointerButton(int x, int y, unsigned button, bool pressed) {
 
     if (impl_->powerButton.contains(x, y)) {
         impl_->powerMenu = true;
+        return true;
+    }
+
+    if (!impl_->credentialSheet && impl_->ccButton.contains(x, y)) {
+        // The shell opens its Control Centre over the lock surface; ask once and
+        // let the release fall through as a no-op.
+        impl_->ccRequested = true;
         return true;
     }
 
@@ -585,7 +612,8 @@ bool LockScreen::pointerButton(int x, int y, unsigned button, bool pressed) {
 }
 
 void LockScreen::draw(Compositor& comp, Text& text, IconStore& icons, int screenW,
-                      int screenH, bool tablet) {
+                      int screenH, bool tablet, bool liquidGlass,
+                      const GlassSettings& glass) {
     if (!impl_->active) return;
     const float open = float(std::clamp(impl_->reveal.value, 0.0, 1.0));
     const float close = impl_->closing
@@ -663,38 +691,37 @@ void LockScreen::draw(Compositor& comp, Text& text, IconStore& icons, int screen
                      Rect(0, clockTop, screenW, clockPxNow + 12), a);
 
     // -------------------------------------------------------- lock controls
+    impl_->ccButton = Rect();
     if (!sheet) {
         const int shortcut = touch ? 54 : 46;
         const int rowCy = screenH - (touch ? 76 : 64);
         const int sy = rowCy - shortcut / 2;
-        auto glassCircle = [&](int x) {
-            const Rect r(x, sy, shortcut, shortcut);
-            comp.drawRect(r, float(shortcut) / 2.0f, rgb(0x1C1C1E, 0.42f), a);
-            comp.drawRect(r, float(shortcut) / 2.0f, rgb(0xFFFFFF, 0.12f), a);
-            return r;
-        };
-        const Rect flash = glassCircle(pad);
-        const Rect camera = glassCircle(screenW - pad - shortcut);
 
-        const int fcx = flash.x + flash.w / 2;
-        const int fcy = flash.y + flash.h / 2;
-        comp.drawRect(Rect(fcx - 4, fcy - 9, 8, 15), 2.5f, white, a);
-        comp.drawRect(Rect(fcx - 7, fcy - 12, 14, 5), 2.0f, white, a);
-        comp.drawRect(Rect(fcx - 1, fcy + 7, 2, 4), 1.0f, rgb(0xFFFFFF, 0.7f), a);
-
-        const int ccx = camera.x + camera.w / 2;
-        const int ccy = camera.y + camera.h / 2;
-        comp.drawRect(Rect(ccx - 11, ccy - 7, 22, 16), 4.0f, white, a);
-        comp.drawRect(Rect(ccx - 5, ccy - 10, 10, 4), 1.5f, white, a);
-        comp.drawArc(ccx, ccy + 1, 4.5f, 2.0f, 0.0f, 6.2831853f, rgb(0x1C1C1E), a);
-
-        // Center lock glyph, iOS bottom row.
-        const int lx = screenW / 2;
-        const int ly = rowCy - 6;
-        comp.drawRect(Rect(lx - 9, ly, 18, 13), 3.0f, rgb(0xFFFFFF, 0.94f), a);
-        comp.drawArc(lx, ly + 1, 6.5f, 2.2f, 4.7123890f, 1.5707963f,
-                     rgb(0xFFFFFF, 0.94f), a);
-        comp.drawRect(Rect(lx - 1, ly + 4, 2, 4), 1.0f, rgb(0x1C1C1E), a);
+        // Control Centre is the only live control on the lock surface: iOS keeps
+        // it reachable while locked, and it is the one thing here that actually
+        // does something. The old flashlight / camera / padlock marks were pure
+        // decoration, so they are gone rather than left looking tappable.
+        const Rect cc(screenW - pad - shortcut, sy, shortcut, shortcut);
+        comp.drawRect(cc, float(shortcut) / 2.0f, rgb(0x1C1C1E, 0.42f), a);
+        comp.drawRect(cc, float(shortcut) / 2.0f, rgb(0xFFFFFF, 0.12f), a);
+        const int ccx = cc.x + cc.w / 2;
+        const int ccy = cc.y + cc.h / 2;
+        // Two switch rows: filled white capsules with a dark knob on opposite
+        // ends, the Control Centre mark.
+        const int pillW = std::max(14, int(shortcut * 0.44f));
+        const int pillH = std::max(5, int(shortcut * 0.14f));
+        const int knob = pillH + 2;
+        const int topY = ccy - pillH - 3;
+        const int botY = ccy + 4;
+        comp.drawRect(Rect(ccx - pillW / 2, topY, pillW, pillH), float(pillH) / 2.0f,
+                      rgb(0xFFFFFF, 0.94f), a);
+        comp.drawRect(Rect(ccx - pillW / 2, botY, pillW, pillH), float(pillH) / 2.0f,
+                      rgb(0xFFFFFF, 0.94f), a);
+        comp.drawRect(Rect(ccx - pillW / 2 + 2, topY + (pillH - knob) / 2, knob, knob),
+                      float(knob) / 2.0f, rgb(0x1C1C1E), a);
+        comp.drawRect(Rect(ccx + pillW / 2 - knob - 2, botY + (pillH - knob) / 2, knob, knob),
+                      float(knob) / 2.0f, rgb(0x1C1C1E), a);
+        impl_->ccButton = cc;
 
         // iOS home indicator.
         const int hw = std::min(180, int(screenW * 0.34f));
@@ -803,16 +830,27 @@ void LockScreen::draw(Compositor& comp, Text& text, IconStore& icons, int screen
         impl_->keypadToggleRect = Rect{};
         if (impl_->keypad) {
             impl_->fieldRect = Rect{};
-            const int keyW = touch ? 78 : 72;
-            const int keyH = touch ? 62 : 56;
-            const int gapX = 6;
-            const int gapY = 4;
-            const int keypadH = keyH * 3 + gapY * 2;
-            const int keypadTop =
-                std::min(int(screenH * (touch ? 0.53f : 0.50f)),
-                         screenH - keypadH - (touch ? 120 : 96));
-            y = std::max(y, std::max(0, keypadTop));
-            const int totalW = keyW * 3 + gapX * 2;
+            // iOS-style round keys: a larger circle per digit with the glass
+            // shader behind it, and the number and its letters stacked inside.
+            // Twelve digits are four rows, and the block is sized to fit between
+            // the passcode dots and the Cancel line -- shrinking a little on a
+            // short screen rather than running into either.
+            const int gapX = touch ? 16 : 14;
+            int gapY = touch ? 12 : 10;
+            int keyD = touch ? 92 : 88;
+            const int rows = 4;
+            const auto blockH = [&] {
+                return keyD * rows + gapY * (rows - 1);
+            };
+            const int bottomLimit = screenH - (touch ? 100 : 82);
+            int top = std::min(int(screenH * 0.52f), bottomLimit - blockH());
+            top = std::max(top, y);
+            while (keyD > 52 && top + blockH() > bottomLimit) {
+                keyD -= 4;
+                if (gapY > 6) --gapY;
+            }
+            y = std::max(0, top);
+            const int totalW = keyD * 3 + gapX * 2;
             const int kx = (screenW - totalW) / 2;
             const char* labels[12] = {"1", "2", "3", "4", "5", "6", "7", "8", "9",
                                       "ABC", "0", "<"};
@@ -821,15 +859,44 @@ void LockScreen::draw(Compositor& comp, Text& text, IconStore& icons, int screen
             for (int i = 0; i < 12; ++i) {
                 const int row = i / 3;
                 const int col = i % 3;
-                const Rect r(kx + col * (keyW + gapX), y + row * (keyH + gapY),
-                             keyW, keyH);
+                const Rect r(kx + col * (keyD + gapX), y + row * (keyD + gapY),
+                             keyD, keyD);
                 impl_->keyRects[i] = r;
-                drawTextCentered(comp, text, labels[i], i == 9 ? 13 : (touch ? 28 : 26),
-                                 i == 9 ? Weight::Medium : Weight::Regular, white, r, a);
+                if (liquidGlass) {
+                    LiquidGlassParams gp;
+                    gp.blurAmount = glass.blur;
+                    gp.refraction = glass.refraction;
+                    gp.chromAberration = glass.chromAberration;
+                    gp.edgeHighlight = glass.edgeHighlight;
+                    gp.specular = glass.specular;
+                    gp.fresnel = glass.fresnel;
+                    gp.zRadius = glass.zRadius;
+                    gp.saturation = glass.saturation;
+                    gp.brightness = glass.brightness;
+                    gp.cornerRadius = float(keyD) * 0.5f;
+                    gp.opacity = a;
+                    gp.shadowOpacity = glass.shadowOpacity * 0.35f;
+                    gp.button = true;
+                    gp.hovered = impl_->hoverKey == i;
+                    comp.drawLiquidGlass(r, gp);
+                    // A light dark wash keeps the digits legible over a bright
+                    // wallpaper without hiding the refraction underneath.
+                    comp.drawRect(r, float(keyD) * 0.5f, rgb(0x1C1C1E, 0.16f), a);
+                } else {
+                    comp.drawRect(r, float(keyD) * 0.5f, rgb(0xFFFFFF, 0.12f), a);
+                }
+                // The number sits a little above centre; its letter row (or the
+                // "ABC"/backspace label) balances it underneath.
+                const int numPx = i == 9 || i == 11 ? (touch ? 16 : 15)
+                                                    : (touch ? 34 : 32);
+                const Rect numBox(r.x, r.y + int(r.h * 0.22f), r.w, int(r.h * 0.42f));
+                drawTextCentered(comp, text, labels[i], numPx,
+                                 i == 9 || i == 11 ? Weight::Medium : Weight::Regular,
+                                 white, numBox, a);
                 if (i >= 1 && i <= 8) {
-                    drawTextCentered(comp, text, letters[i - 1], touch ? 9 : 8,
-                                     Weight::Medium, rgb(0xFFFFFF, 0.48f),
-                                     Rect(r.x, r.y + int(r.h * 0.64f), r.w, 12), a);
+                    drawTextCentered(comp, text, letters[i - 1], touch ? 10 : 9,
+                                     Weight::Medium, rgb(0xFFFFFF, 0.52f),
+                                     Rect(r.x, r.y + int(r.h * 0.62f), r.w, 14), a);
                 }
             }
         } else {

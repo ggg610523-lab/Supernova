@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Notification Tester
+GenericName=Notification Test
+Comment=Send a sample notification to the Supernova banner
+Exec=notify-test
+Icon=notify-test
+Terminal=false
+Categories=Utility;Development;
+StartupWMClass=notify-test
+Keywords=notification;banner;test;debug;

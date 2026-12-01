@@ -29,6 +29,8 @@ extern "C" {
 #include "icons.h"
 #include "lockscreen.h"
 #include "motion.h"
+#include "notifications.h"
+#include "session.h"
 #include "sysctl.h"
 #include "text.h"
 #include "theme.h"
@@ -466,6 +468,9 @@ private:
     void grabPointer();
     void ungrabPointer();
     void closeOverlays();
+    // Brings the lock surface up immediately (Control Centre, Win+L, a lid
+    // close) and tells logind so the session's LockedHint agrees.
+    void lockNow();
     void showContextMenu(Client* c, int x, int y);
     void openStartMenu();
     // The circle button's flyout: a time-based greeting over the recent apps.
@@ -697,6 +702,8 @@ private:
     // ---- desktop widgets (widgets.cpp)
     void initWidgets();                       // default clock + battery
     void drawWidgets();
+    // iOS-style notification banners, painted above the shell chrome.
+    void drawNotifications();
     void drawClockWidget(const Widget& w);
     void drawBatteryWidget(const Widget& w);
     void drawCalendarWidget(const Widget& w);
@@ -970,6 +977,10 @@ private:
     // heavy weight out of the UI font's.
     Text clockText;
     IconStore icons;
+    // iOS-style banners fed by org.freedesktop.Notifications.
+    NotificationCenter notifications;
+    // logind sleep signals + the hardware lid switch, both of which lock.
+    SessionMonitor session;
     std::unique_ptr<LockScreen> lockScreen;
 
     std::vector<std::unique_ptr<Client>> clients;  // bottom .. top
@@ -981,6 +992,10 @@ private:
         double start = 0.0;
         int ms = 180;
         float from = 1.0f;  // opacity the window had when it went away
+        // The widget gallery is a sheet, not a document: it dismisses by
+        // dropping away from the desktop while fading, rather than shrinking
+        // to its centre like a closed app window.
+        bool sheet = false;
     };
     std::vector<ClosingGhost> closingGhosts;
     Client* focused = nullptr;

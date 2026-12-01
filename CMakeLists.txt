@@ -38,6 +38,9 @@ pkg_check_modules(ZLIB      REQUIRED IMPORTED_TARGET zlib)
 # renders, but unlocking reports that PAM support is unavailable instead of
 # silently accepting a password.
 pkg_check_modules(PAM       IMPORTED_TARGET pam)
+# libdbus backs the shell's own freedesktop notification service (the iOS
+# banners) and the logind sleep watcher. Without it both fall back to no-ops.
+pkg_check_modules(DBUS      IMPORTED_TARGET dbus-1)
 
 add_executable(win11wm
   src/main.cpp
@@ -46,6 +49,8 @@ add_executable(win11wm
   src/wm/input.cpp
   src/wm/draw.cpp
   src/wm/controlcenter.cpp
+  src/wm/notifications.cpp
+  src/wm/session.cpp
   src/wm/sysctl.cpp
   src/wm/compositor.cpp
   src/wm/text.cpp
@@ -58,6 +63,8 @@ add_executable(win11wm
   src/wm/settings.cpp
   src/wm/lockscreen.cpp
   src/wm/i18n.cpp
+  src/wm/imageload.cpp
+  src/wm/wallpaper_switcher.cpp
 )
 target_include_directories(win11wm PRIVATE src src/wm)
 target_compile_options(win11wm PRIVATE -Wall -Wextra -Wno-unused-parameter -O2)
@@ -75,6 +82,10 @@ target_link_libraries(win11wm PRIVATE
 if(PAM_FOUND)
   target_compile_definitions(win11wm PRIVATE WIN11WM_HAVE_PAM)
   target_link_libraries(win11wm PRIVATE PkgConfig::PAM)
+endif()
+if(DBUS_FOUND)
+  target_compile_definitions(win11wm PRIVATE WIN11WM_HAVE_DBUS)
+  target_link_libraries(win11wm PRIVATE PkgConfig::DBUS)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -121,6 +132,8 @@ if(WIN11WM_BUILD_WAYLAND)
     src/wm/widgets.cpp
     src/wm/smartapps.cpp
     src/wm/controlcenter.cpp
+    src/wm/notifications.cpp
+    src/wm/session.cpp
     src/wm/settings.cpp
     src/wm/apps.cpp
     src/wm/text.cpp
@@ -129,6 +142,8 @@ if(WIN11WM_BUILD_WAYLAND)
     src/wm/sysctl.cpp
     src/wm/lockscreen.cpp
     src/wm/i18n.cpp
+    src/wm/imageload.cpp
+    src/wm/wallpaper_switcher.cpp
   )
   # src/wl first: the shared shell units include "manager.h", and this is the
   # Wayland Manager they must see.
@@ -156,6 +171,10 @@ if(WIN11WM_BUILD_WAYLAND)
   if(PAM_FOUND)
     target_compile_definitions(win11wm-wl PRIVATE WIN11WM_HAVE_PAM)
     target_link_libraries(win11wm-wl PRIVATE PkgConfig::PAM)
+  endif()
+  if(DBUS_FOUND)
+    target_compile_definitions(win11wm-wl PRIVATE WIN11WM_HAVE_DBUS)
+    target_link_libraries(win11wm-wl PRIVATE PkgConfig::DBUS)
   endif()
   if(CAIRO_FOUND AND RSVG_FOUND)
     target_compile_definitions(win11wm-wl PRIVATE WIN11WM_HAVE_RSVG)
@@ -224,4 +243,12 @@ endif()
 option(SUPERNOVA_BUILD_WIDGET_GALLERY "Build the Mayonnaise-based widget gallery" ON)
 if(SUPERNOVA_BUILD_WIDGET_GALLERY AND TARGET mayonnaise::mayonnaise)
   add_subdirectory(apps/widget_gallery)
+endif()
+
+# ---------------------------------------------------------------------------
+# Notification Tester -- the small app that posts a real freedesktop
+# notification, so the shell's iOS banner can be exercised on demand.
+option(SUPERNOVA_BUILD_NOTIFY_TEST "Build the notification tester app" ON)
+if(SUPERNOVA_BUILD_NOTIFY_TEST AND TARGET mayonnaise::mayonnaise AND DBUS_FOUND)
+  add_subdirectory(apps/notify_test)
 endif()

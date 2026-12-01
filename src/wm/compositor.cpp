@@ -1346,6 +1346,30 @@ bool Compositor::buildWallpaper(std::string* error) {
 }
 
 // ------------------------------------------------------------------ textures
+bool Compositor::setWallpaper(const std::string& path, std::string* error) {
+    if (!ready_) return false;
+    const auto delTex = [](GLuint& t) {
+        if (t) glDeleteTextures(1, &t);
+        t = 0;
+    };
+    const auto delFbo = [](GLuint& f) {
+        if (f) glDeleteFramebuffers(1, &f);
+        f = 0;
+    };
+    // The bake rebuilds the source texture and the whole half-res blur chain, so
+    // the old chain has to go first or every re-bake leaks a wallpaper's worth of
+    // VRAM. The glass targets sample halfA_ and are rebuilt on demand.
+    releaseGlassTargets();
+    delTex(wallTex_);
+    delTex(halfA_);
+    delTex(halfB_);
+    delFbo(wallFbo_);
+    delFbo(halfFboA_);
+    delFbo(halfFboB_);
+    wallpaperPath_ = path;
+    return buildWallpaper(error);
+}
+
 bool Compositor::tfiBind(GLuint tex) {
     for (const auto& kv : bound_) {
         if (kv.first == tex) {

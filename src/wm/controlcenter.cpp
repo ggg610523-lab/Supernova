@@ -126,18 +126,20 @@ void Manager::layoutControlCenter() {
     const int w = 2 * pad + cols * cell + (cols - 1) * gap;
     const int h = 2 * pad + rows * cell + (rows - 1) * gap;
 
-    if (tabletMode) {
-        // Tablet mode has no taskbar clock to hang off, so Control Centre drops
-        // out of the top-right corner instead, the way it does on iOS (swipe
-        // down from the top-right). It zooms out of that corner.
+    // Tablet mode has no taskbar clock to hang off, and the lock screen hides
+    // the one the desktop uses. Both drop the panel out of the top-right corner
+    // instead, the way iOS does (swipe down from the top-right).
+    const bool lockOverlay = lockScreen && lockScreen->active();
+    if (tabletMode || lockOverlay) {
         const int margin = std::max(10, screenW / 64);
         int x = screenW - w - margin;
         if (x < 4) x = 4;
-        int y = std::max(margin, metrics::kTabletStatusH - 10);
+        int y = tabletMode ? std::max(margin, metrics::kTabletStatusH - 10) : margin;
         if (y + h > screenH - 4) y = std::max(4, screenH - 4 - h);
         ccRect = Rect{x, y, w, h};
         ccAnchorX = clampi(screenW - margin, ccRect.x, ccRect.right());
-        ccAnchorY = clampi(metrics::kTabletStatusH, ccRect.y, ccRect.bottom());
+        ccAnchorY = clampi(tabletMode ? metrics::kTabletStatusH : margin, ccRect.y,
+                           ccRect.bottom());
     } else {
         // Anchored above the clock, nudged left so it is not hard against the edge.
         int x = clockRect.right() - w - 4;
@@ -294,6 +296,22 @@ void Manager::launchCcApp(int index) {
 }
 
 void Manager::activateCcControl(int id) {
+    // Control Centre may be opened over the lock screen, but it must not be a
+    // way past it: launchers, Show Desktop and the mode switch all reach the
+    // session behind the lock, so they are inert while it is up. The switches
+    // that only change hardware state (radios, DND, night light, brightness,
+    // volume, media) still work, exactly like iOS' lock-screen Control Centre.
+    if (lockScreen && lockScreen->active()) {
+        switch (id) {
+            case kCcShowDesktop:
+            case kCcTablet:
+            case kCcLock:
+                return;
+            default:
+                if (id >= kCcLauncherFirst && id < kCcLauncherFirst + kCcLauncherCount) return;
+                break;
+        }
+    }
     const SystemState& s = sysctl.state();
     switch (id) {
         case kCcAirplane: sysctl.setAirplane(!s.airplane); break;
@@ -332,7 +350,7 @@ void Manager::activateCcControl(int id) {
         case kCcShowDesktop: toggleShowDesktop(); break;
         case kCcTablet: setTabletMode(!tabletMode); break;
         case kCcLight: setLightMode(!theme::isLight()); break;
-        case kCcLock: sysctl.lockSession(); break;
+        case kCcLock: lockNow(); break;
         case kCcScreenshot: sysctl.screenshot(); break;
         default:
             if (id >= kCcLauncherFirst && id < kCcLauncherFirst + kCcLauncherCount) {
@@ -422,6 +440,9 @@ void Manager::drawControlCenter() {
     const int cell = metrics::kCcCell * scale / 100;
     const int gap = std::max(2, metrics::kCcGap * scale / 100);
     const SystemState& s = sysctl.state();
+    // When the panel is floating over the lock screen, the controls that would
+    // reach the session behind it are drawn disabled as well as ignored.
+    const bool locked = lockScreen && lockScreen->active();
 
     const auto cellRect = [&](int col, int row, int colspan, int rowspan) {
         return Rect{ccRect.x + metrics::kCcPad * scale / 100 + col * (cell + gap),
@@ -644,24 +665,29 @@ void Manager::drawControlCenter() {
         // "Show desktop" is the 2-wide module iOS gives to Screen Mirroring: a
         // rounded plate that turns systemBlue while the desktop is showing.
         const Rect m = cellRect(0, 3, 2, 1);
-        const bool on = showingDesktop;
+        const bool on = showingDesktop && !locked;
         plateC(m, on ? theme::kCcActive
-                     : mixColor(theme::kCcTile, theme::kCcTileHover, hoverAmt(kCcShowDesktop, 0)),
+                     : mixColor(theme::kCcTile, theme::kCcTileHover,
+                                locked ? 0.0f : hoverAmt(kCcShowDesktop, 0)),
                metrics::kCcTileRadius * scale / 100);
         const int d = int(m.h * 0.34);
         // Five pixels further left than the grid gap puts it, so the row does not
         // read as pushed into its tile. The label follows the icon, box.right()
         // moves with it.
         const Rect box = grow(Rect{m.x + gap - 5, m.y + (m.h - d) / 2, d, d});
-        drawAppIcon(box, "lucide-monitor", "lucide-monitor", 0.f, 1.0f, IconTheme::Shell);
+        drawAppIcon(box, "lucide-monitor", "lucide-monitor", 0.f, locked ? 0.35f : 1.0f,
+                    IconTheme::Shell);
         drawTextAt(i18n::tr("Show desktop"), int(m.h * 0.20), Weight::Medium, theme::kCcLabel,
                    box.right() + gap, m.y + (m.h - int(m.h * 0.20) * 3 / 2) / 2);
     }
     {
         const Rect m = cellRect(0, 4, 1, 1);
-        circle(m, controlFill(false, s.lockPresent, hoverAmt(kCcLock, 0)), false,
-               s.lockPresent, hoverAmt(kCcLock, 0));
-        glyph(m, "lucide-lock", false, s.lockPresent);
+        // Locking is the shell's own surface now, so the tile works whether or
+        // not logind is reachable (loginctl is only the polite notification).
+        // Over the lock screen there is nothing left to lock, so it reads off.
+        circle(m, controlFill(false, !locked, locked ? 0.0f : hoverAmt(kCcLock, 0)), false,
+               !locked, locked ? 0.0f : hoverAmt(kCcLock, 0));
+        glyph(m, "lucide-lock", false, !locked);
     }
     {
         const Rect m = cellRect(1, 4, 1, 1);
@@ -674,9 +700,10 @@ void Manager::drawControlCenter() {
     static const char* const kLauncherIcons[kCcLauncherCount] = {"lucide-folder", "lucide-terminal"};
     for (int i = 0; i < kCcLauncherCount; ++i) {
         const Rect m = cellRect(2 + i, 4, 1, 1);
-        const bool have = i < int(ccLaunchers.size()) && !ccLaunchers[size_t(i)].empty();
-        circle(m, controlFill(false, have, hoverAmt(kCcLauncherFirst + i, i)), false, have,
-               hoverAmt(kCcLauncherFirst + i, i));
+        const bool have = !locked && i < int(ccLaunchers.size()) &&
+                          !ccLaunchers[size_t(i)].empty();
+        circle(m, controlFill(false, have, locked ? 0.0f : hoverAmt(kCcLauncherFirst + i, i)),
+               false, have, locked ? 0.0f : hoverAmt(kCcLauncherFirst + i, i));
         if (!have) continue;
         const int d = int(m.h * 0.46);
         const Rect box = grow(Rect{m.x + (m.w - d) / 2, m.y + (m.h - d) / 2, d, d});
@@ -690,9 +717,10 @@ void Manager::drawControlCenter() {
     // on, the way an iOS toggle reads. Both glyphs are Lucide, like every other
     // icon on this surface, so nothing here is drawn by hand any more.
     {
-        const auto switchPlate = [&](const Rect& m, int id, bool on) {
+        const auto switchPlate = [&](const Rect& m, int id, bool on, bool interactive) {
             plateC(m, on ? theme::kCcActive
-                         : mixColor(theme::kCcTile, theme::kCcTileHover, hoverAmt(id, 0)),
+                         : mixColor(theme::kCcTile, theme::kCcTileHover,
+                                    interactive ? hoverAmt(id, 0) : 0.0f),
                     metrics::kCcTileRadius * scale / 100);
             const int d = int(m.h * 0.34);
             const Rect box = grow(Rect{m.x + gap, m.y + (m.h - d) / 2, d, d});
@@ -706,8 +734,10 @@ void Manager::drawControlCenter() {
 
         if (!tabletMode) {
             const Rect m = cellRect(0, 5, 2, 1);
-            const bool on = tabletMode;
-            const Rect box = switchPlate(m, kCcTablet, on);
+            // Switching shells while locked would put the desktop behind the
+            // lock surface into tablet mode; it stays off until unlocked.
+            const bool on = tabletMode && !locked;
+            const Rect box = switchPlate(m, kCcTablet, on, !locked);
             switchGlyph(box, "lucide-tablet", on);
             const std::string label = i18n::tr("Tablet mode");
             const int px = int(m.h * 0.20);
@@ -717,7 +747,7 @@ void Manager::drawControlCenter() {
         {
             const Rect m = cellRect(tabletMode ? 0 : 2, 5, tabletMode ? 4 : 2, 1);
             const bool on = theme::isLight();
-            const Rect box = switchPlate(m, kCcLight, on);
+            const Rect box = switchPlate(m, kCcLight, on, true);
             // Both halves of the toggle are Lucide, and the glyph names the mode the
             // shell is actually in -- moon while it is dark, sun once it is light --
             // rather than always advertising the one you would switch to.

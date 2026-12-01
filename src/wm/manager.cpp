@@ -53,6 +53,10 @@ void Manager::shutdown() {
     if (!dpy) return;
     ungrabPointer();
     XUngrabKeyboard(dpy, CurrentTime);
+    // Give the notification name back before the loop can no longer service it,
+    // so the freedesktop daemon (or the next shell) can take over cleanly.
+    notifications.stop();
+    session.stop();
     // The glyph and icon caches own GL textures, so they have to go *before*
     // the compositor tears the context down: glDeleteTextures after
     // glXMakeCurrent(None) trips libepoxy's "no current context" assertion and
@@ -417,6 +421,14 @@ int Manager::run(const Options& options) {
     if (!pinned.empty()) log("taskbar: %zu pinned launcher(s)", pinned.size());
     log("assets: %s", assetDir.c_str());
 
+    // Claim org.freedesktop.Notifications while the shell is up. Every client
+    // that talks to the notification service (notify-send, browsers, the test
+    // app) then drives the iOS banners directly.
+    notifications.start();
+    // A lid close or a suspend request locks the surface before the machine
+    // sleeps, instead of waiting for a resume to notice.
+    session.start([this] { lockNow(); });
+
     lastTick = nowMs();
     dirty = true;
     // --preload-assets is serviced by render() on the first frame, once the GL
@@ -472,13 +484,34 @@ void Manager::loop() {
         // Idle: hand the CPU back and wait for the next event. With vsync on,
         // SwapBuffers already paced the frame we just drew.
         XFlush(dpy);
-        pollfd p{};
-        p.fd = fd;
-        p.events = POLLIN;
+        pollfd p[3]{};
+        p[0].fd = fd;
+        p[0].events = POLLIN;
+        int nfds = 1;
+        // The notification service's connection wakes the shell the moment a
+        // Notify() lands, so a banner never waits for the next timer tick.
+        const int noticeFd = notifications.fd();
+        if (noticeFd >= 0) {
+            p[nfds].fd = noticeFd;
+            p[nfds].events = POLLIN;
+            ++nfds;
+        }
+        // logind's PrepareForSleep has the same treatment: a lid close suspends
+        // the machine within a few hundred milliseconds, so waiting for the
+        // one-second session probe could miss it entirely.
+        const int sessionFd = session.fd();
+        if (sessionFd >= 0) {
+            p[nfds].fd = sessionFd;
+            p[nfds].events = POLLIN;
+            ++nfds;
+        }
         // Widgets tick in the background: the clock on the wall second, the
         // battery every few seconds. Wake often enough to service them.
         int timeout = opts->stats ? 400 : -1;
         if (!widgets.empty() && (timeout < 0 || 250 < timeout)) timeout = 250;
+        // A banner in flight needs frame-paced animation even when the desktop
+        // is otherwise idle.
+        if (!notifications.empty()) timeout = 16;
         // The gallery hands a drop over through a file once the pointer leaves
         // it. Wake often enough that a drop appears as soon as it is let go,
         // even if the gallery window is still up.
@@ -497,7 +530,7 @@ void Manager::loop() {
         // hold is judged on a timer, so the loop has to wake often enough for it to
         // land on time instead of a whole poll interval late.
         if (tabletPressAt != 0) timeout = 16;
-        poll(&p, 1, timeout);
+        poll(p, nfds, timeout);
         if (opts->stats) dirty = true;
     }
 }
@@ -528,6 +561,12 @@ void Manager::tickAnimations(double now) {
     lastTick = now;
     if (dt <= 0.0 || dt > 0.1) dt = 1.0 / 60.0;  // ignore stalls and the first frame
     const double dtMs = dt * 1000.0;
+
+    // iOS banners: drain the notification service and step the deck. A new
+    // arrival, an expiry or a dismissal all ask for the frame.
+    if (notifications.poll(now)) dirty = true;
+    // logind sleep / the lid switch: a lock request repaints the whole screen.
+    if (session.poll(now)) dirty = true;
 
     // The lock/greeter screen owns the frame while it is up, and its idle path
     // watches logind's LockedHint so `loginctl lock-session` opens it.
@@ -1443,6 +1482,20 @@ void Manager::closeOverlays() {
     if (was) {
         ungrabPointer();
         XUngrabKeyboard(dpy, CurrentTime);
+    }
+    dirty = true;
+}
+
+void Manager::lockNow() {
+    if (!lockScreen) return;
+    // The lock surface is above every flyout, so the Control Centre (or a menu
+    // that asked for the lock) is dismissed first.
+    if (overlayOpen()) closeOverlays();
+    if (!lockScreen->active()) {
+        lockScreen->start(LockScreen::Mode::Lock);
+        // Tell logind as well, so other session agents see the LockedHint and
+        // a second screen or a remote session agrees that we are locked.
+        requestSessionLock();
     }
     dirty = true;
 }
@@ -2664,12 +2717,11 @@ void Manager::openDesktopMenu(int x, int y) {
         contextItems.push_back(i18n::tr("Rename Folder"));
         contextItems.push_back(i18n::tr("Delete Folder"));
     }
-    // One Widgets row replaces the old list of Add ... Widget entries: it opens
-    // a submenu with the same choices and the gallery at the bottom.
+    // One Add Widgets row opens the gallery sheet, where every card kind has a
+    // preview in the sidebar and is dragged onto the desktop.
     contextItems.push_back(i18n::tr("New Folder"));
     contextItems.push_back(i18n::tr("Sort Desktop"));
-    contextSubmenuRow = int(contextItems.size());
-    contextItems.push_back(i18n::tr("Widgets"));
+    contextItems.push_back(i18n::tr("Add Widgets"));
     // The desktop no-overlap guard, shown as the state it is in so the row both
     // reports and flips it.
     contextItems.push_back(i18n::tr(desktopNoOverlap ? "Prevent Overlap: On"

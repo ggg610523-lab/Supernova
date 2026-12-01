@@ -164,6 +164,10 @@ void Manager::requestFrame() {
 }
 
 void Manager::shutdown() {
+    // Give the notification name back before the event loop goes away, so the
+    // freedesktop daemon (or the next shell) can take over cleanly.
+    notifications.stop();
+    session.stop();
     // The --perf run summary, before the GL context goes away.
     comp.reportBench();
     if (tickTimer) {
@@ -388,6 +392,9 @@ void Manager::unmapClient(Client* c) {
         g.start = nowMs();
         g.ms = metrics::kAnimMs;
         g.from = c->closing ? float(clamp01(1.0 - c->vanish)) : 1.0f;
+        g.sheet = c->appName.find("widget") != std::string::npos &&
+                  c->appName.find("gallery") != std::string::npos;
+        if (g.sheet) g.ms = 240;
         closingGhosts.push_back(g);
         c->tex = WindowTex{};
     }
@@ -1687,6 +1694,12 @@ int Manager::run(const Options& options) {
 
     lastTick = nowMs();
     dirty = true;
+    // Claim org.freedesktop.Notifications while the shell is up: clients such as
+    // notify-send then drive the iOS banners directly.
+    notifications.start();
+    // A lid close or a suspend request locks the surface before the machine
+    // sleeps, instead of waiting for a resume to notice.
+    session.start([this] { lockNow(); });
     // The Mayonnaise Settings app writes ~/.config/win11wm and pokes us with
     // SIGUSR1. The event loop signal source runs in the main thread (unlike a
     // raw signal handler), so it can reload the shell state directly.
@@ -1972,6 +1985,11 @@ bool Manager::tickAnimations(double now) {
 // loop's timer. Nothing here advances an animation; each block that finds a
 // new reading marks the shell dirty, and the caller asks for a frame.
 void Manager::pollTimers(double now) {
+    // DBus notifications: dispatch and advance the banner deck between frames so
+    // an idle shell still wakes the moment a Notify() lands.
+    if (notifications.poll(now)) dirty = true;
+    // logind sleep / the lid switch: a lock request repaints the whole screen.
+    if (session.poll(now)) dirty = true;
     // A close that never gets an answer is forced: the window is unmapped and
     // the client killed, which is the "end task" behaviour users expect.
     for (size_t i = clients.size(); i-- > 0;) {
@@ -2609,6 +2627,21 @@ void Manager::closeOverlays() {
         ungrabShellKeyboard();
     }
     dirty = true;
+}
+
+void Manager::lockNow() {
+    if (!lockScreen) return;
+    // The lock surface is above every flyout, so the Control Centre (or a menu
+    // that asked for the lock) is dismissed first.
+    if (overlayOpen()) closeOverlays();
+    if (!lockScreen->active()) {
+        lockScreen->start(LockScreen::Mode::Lock);
+        // Tell logind as well, so other session agents see the LockedHint and
+        // a second screen or a remote session agrees that we are locked.
+        requestSessionLock();
+    }
+    dirty = true;
+    requestFrame();
 }
 
 Rect Manager::workArea() const {

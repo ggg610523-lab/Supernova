@@ -278,6 +278,9 @@ void Manager::onUnmapNotify(XUnmapEvent& ev) {
         g.start = nowMs();
         g.ms = metrics::kAnimMs;
         g.from = c->closing ? float(clamp01(1.0 - c->vanish)) : 1.0f;
+        g.sheet = c->appName.find("widget") != std::string::npos &&
+                  c->appName.find("gallery") != std::string::npos;
+        if (g.sheet) g.ms = 240;
         closingGhosts.push_back(g);
         c->tex = WindowTex{};
     }
@@ -356,9 +359,21 @@ void Manager::onButtonPress(XButtonEvent& ev) {
             static_cast<unsigned long>(ev.window), static_cast<unsigned>(ev.state));
     }
 
-    // The lock/greeter surface is modal above every other shell surface.
+    // The lock/greeter surface is modal above every other shell surface, with
+    // one exception: Control Centre may float over it (iOS keeps it reachable
+    // while locked), so while that panel is up it takes the pointer.
     if (lockScreen && lockScreen->active()) {
+        if (ccOpen) {
+            handleOverlayPress(x, y, ev.button, ev.time);
+            dirty = true;
+            return;
+        }
         lockScreen->pointerButton(x, y, ev.button, true);
+        if (lockScreen->takeControlCentreRequest()) {
+            toggleControlCenter();
+            dirty = true;
+            return;
+        }
         dirty = true;
         return;
     }
@@ -366,6 +381,11 @@ void Manager::onButtonPress(XButtonEvent& ev) {
     // The mode transition splash swallows input while it plays so a stray click
     // cannot land on a shell that is about to be replaced.
     if (modeSwitching) return;
+    // A click on a banner dismisses it, exactly like tapping an iOS notification.
+    if (ev.button == Button1 && notifications.dismissAt(x, y, 2)) {
+        dirty = true;
+        return;
+    }
     // Settings is modal in both shells, and it owns the pointer while it is up.
     if (settingsOpen) {
         handleSettingsPress(x, y, ev.button);
@@ -447,8 +467,18 @@ void Manager::onButtonRelease(XButtonEvent& ev) {
         log("release %s at (%d,%d) on 0x%lx", buttonName(ev.button), x, y,
             static_cast<unsigned long>(ev.window));
     }
-    // The lock surface consumes every release while it is up.
+    // The lock surface consumes every release while it is up, except while
+    // Control Centre is floating over it: its sliders keep tracking until the
+    // button comes up, exactly as they do on the desktop.
     if (lockScreen && lockScreen->active()) {
+        if (ccOpen) {
+            if (ccDrag >= 0) {
+                updateCcDrag(x, y);
+                endCcDrag();
+            }
+            dirty = true;
+            return;
+        }
         lockScreen->pointerButton(x, y, ev.button, false);
         return;
     }
@@ -610,7 +640,10 @@ void Manager::onMotion(XMotionEvent& ev) {
             static_cast<unsigned>(ev.state), dragClient ? " [dragging]" : "");
     }
     if (lockScreen && lockScreen->active()) {
-        lockScreen->pointerMove(x, y);
+        // Control Centre's tiles light up under the pointer even over the lock
+        // surface; everything else on the lock layer only tracks its own hover.
+        if (ccOpen) updateCcHover(x, y);
+        else lockScreen->pointerMove(x, y);
         dirty = true;
         return;
     }
@@ -804,15 +837,22 @@ void Manager::onKeyPress(XKeyEvent& ev) {
     const std::string typed(typedBuf, typedLen > 0 ? size_t(typedLen) : 0);
 
     if (lockScreen && lockScreen->active()) {
+        // Control Centre over the lock screen answers Escape and swallows the
+        // rest, so typing cannot raise the passcode sheet behind the panel.
+        if (ccOpen) {
+            if (sym == XK_Escape) {
+                closeOverlays();
+                dirty = true;
+            }
+            return;
+        }
         if (lockScreen->handleKey(uint32_t(sym), typed, true)) dirty = true;
         return;
     }
     // Win+L is the lock shortcut on both builds. loginctl records the lock so
     // other session agents see it too; the screen is shown immediately.
     if ((mods & Mod4Mask) && (sym == XK_l || sym == XK_L)) {
-        lockScreen->start(LockScreen::Mode::Lock);
-        requestSessionLock();
-        dirty = true;
+        lockNow();
         return;
     }
 
@@ -1338,10 +1378,10 @@ void Manager::applyContextAction(int index) {
             saveDesktopLayout();
             return;
         }
-        // The Widgets row opens its submenu; pressing it is intercepted before
-        // the menu closes, so this is only the fallback path.
+        // The Add Widgets row opens the gallery sheet. The menu has already been
+        // dismissed by the caller, so the sheet is the only surface left.
         if (index == row++) {
-            openContextSubmenu();
+            openWidgetGallery();
             return;
         }
         if (index == row++) toggleDesktopNoOverlap();

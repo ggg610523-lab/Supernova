@@ -854,12 +854,16 @@ int main(int /*argc*/, char** /*argv*/) {
     gLiquidGlass = readLiquidGlass();
 
     App app("widget-gallery", "widget-gallery");
+    // A sheet has one size: it is not a document to reopen where it was left,
+    // and a restored 900x600 minimum used to make the sidebar and the preview
+    // read cramped. The sheet is deliberately wide and short so the preview
+    // card keeps its shape instead of looking squeezed between the sidebar and
+    // the edge.
     auto& window = app.createWindow({.title = "Widgets",
-                                     .width = 1040,
-                                     .height = 720,
-                                     .minWidth = 900,
-                                     .minHeight = 600,
-                                     .autosaveName = "gallery"});
+                                     .width = 1200,
+                                     .height = 640,
+                                     .minWidth = 1000,
+                                     .minHeight = 640});
     // The gallery is a sheet, not a document window: no title, no traffic lights.
     window.setTitleVisible(false);
     window.setTrafficLightsVisible(false);
