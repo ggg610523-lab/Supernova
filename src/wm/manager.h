@@ -389,6 +389,10 @@ private:
     bool handleChromePress(int x, int y, unsigned button, Time time);
     void grabPointer();
     void ungrabPointer();
+    // Keeps the X11 keyboard grabbed while the lock surface is up, so typing a
+    // password reaches the shell even when a client window owns focus.
+    void syncLockKeyboardGrab();
+    bool lockKeyboardGrab = false;
     void closeOverlays();
     // Brings the lock surface up immediately (Control Centre, Win+L, a lid
     // close) and tells logind so the session's LockedHint agrees.
@@ -399,13 +403,20 @@ private:
     void grabShellKeyboard() {
         XGrabKeyboard(dpy, root, False, GrabModeAsync, GrabModeAsync, CurrentTime);
     }
-    void ungrabShellKeyboard() { XUngrabKeyboard(dpy, CurrentTime); }
+    void ungrabShellKeyboard() {
+        XUngrabKeyboard(dpy, CurrentTime);
+        lockKeyboardGrab = false;
+    }
     void showContextMenu(Client* c, int x, int y);
     void openStartMenu();
     // The circle button's flyout: a time-based greeting over the recent apps.
     void openRingMenu();
     void toggleTaskView();
     void toggleControlCenter();
+    void resolveCcLaunchers();
+    // Warms the launcher row, layout, glyphs and labels during startup so the
+    // Control Centre opens immediately on the first click.
+    void preloadControlCenter(Compositor& comp, Text& text);
     bool overlayOpen() const;
     bool pointInOverlaySurface(int x, int y) const;
     // The top-most managed client whose frame contains the point (chrome areas
@@ -1074,6 +1085,7 @@ private:
     // ~/.config/win11wm/desktop-no-overlap and toggled from the desktop menu.
     bool desktopNoOverlap = true;
     bool liquidGlass = true;          // glass shader on the taskbar and widgets
+    bool lockKeypad = true;           // mobile PIN keypad on the lock screen
     GlassSettings glass;              // tunable liquid-glass shader values
     Point desktopIconGrab;                // pointer offset inside the cell at grab
     Point desktopIconPressPos;            // where the press landed (slop test)
@@ -1250,6 +1262,7 @@ private:
 
     // ---- Control Centre
     bool ccOpen = false;
+    bool ccPreloaded = false;
     double ccAnim = 0.0;
     motion::Spring ccSpring;
     Rect ccRect;                       // the frosted panel

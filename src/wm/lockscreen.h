@@ -83,6 +83,12 @@ public:
     // Keeps the Mayonnaise sidebar started and mapped, but hidden, while the
     // lock screen is up so Customize opens it without an app launch delay.
     void preloadSidebar(bool present, double nowMs);
+    // Mobile PIN keypad versus the macOS-style profile and password field.
+    void setKeypadEnabled(bool on);
+    // Pushes the shell's live weather and media reading to the lock widgets.
+    // Returns true when a value changed and the surface needs a repaint.
+    bool syncEnvironment(const std::string& city, int temp, const std::string& condition,
+                         bool mediaOn, const std::string& title, const std::string& artist);
 
     // `liquidGlass` and `glass` come from the shell so the passcode keypad uses
     // the same glass shader (and the same tuned values) as every other control.

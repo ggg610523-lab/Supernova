@@ -1512,6 +1512,29 @@ bool saveLiquidGlass(bool on) {
     return true;
 }
 
+bool loadLockKeypad() {
+    const std::string path = configFile("lock-keypad");
+    if (path.empty()) return true;
+    std::ifstream in(path);
+    int v = 1;
+    if (!(in >> v)) return true;
+    return v != 0;
+}
+
+bool saveLockKeypad(bool on) {
+    const std::string path = configFile("lock-keypad");
+    if (path.empty()) {
+        log("cannot save the lock keypad option: no XDG_CONFIG_HOME or HOME");
+        return false;
+    }
+    if (!writeFileAtomicImpl(path, std::string(on ? "1\n" : "0\n"))) {
+        log("cannot write the lock keypad option to %s", path.c_str());
+        return false;
+    }
+    log("saved lock keypad %d to %s", on ? 1 : 0, path.c_str());
+    return true;
+}
+
 GlassSettings loadGlassSettings() {
     GlassSettings out;
     const std::string path = configFile("glass-settings");

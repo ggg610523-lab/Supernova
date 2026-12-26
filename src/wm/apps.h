@@ -315,6 +315,11 @@ bool saveDesktopNoOverlap(bool on);
 bool loadLiquidGlass();
 bool saveLiquidGlass(bool on);
 
+// The lock screen password mode: when on (default) the sheet uses the mobile
+// PIN keypad; when off it uses the macOS-style user profile and password bar.
+bool loadLockKeypad();
+bool saveLockKeypad(bool on);
+
 // The tablet-mode option: the touch-first home screen instead of the desktop.
 // Missing or unreadable reads as off, matching the desktop default.
 bool loadTabletMode();

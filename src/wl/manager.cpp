@@ -1576,6 +1576,8 @@ int Manager::run(const Options& options) {
     desktopIconPlacement = loadDesktopIconPlacement();
     desktopNoOverlap = loadDesktopNoOverlap();
     liquidGlass = loadLiquidGlass();
+    lockKeypad = loadLockKeypad();
+    if (lockScreen) lockScreen->setKeypadEnabled(lockKeypad);
     glass = loadGlassSettings();
     wallpaperSwitcher.init(assetDir);
     wallpaperSwitcher.preload(comp);
@@ -1785,6 +1787,8 @@ void Manager::reloadSettingsFromDisk() {
     }
     desktopNoOverlap = loadDesktopNoOverlap();
     liquidGlass = loadLiquidGlass();
+    lockKeypad = loadLockKeypad();
+    if (lockScreen) lockScreen->setKeypadEnabled(lockKeypad);
     glass = loadGlassSettings();
     const bool wantTablet = loadTabletMode();
     if (wantTablet != tabletMode && !modeSwitching) setTabletMode(wantTablet);
@@ -1826,6 +1830,10 @@ bool Manager::tickAnimations(double now) {
 
     if (lockScreen && lockScreen->tick(now)) dirty = true;
     if (lockScreen && lockScreen->active()) {
+        const auto& ms = sysctl.state();
+        if (lockScreen->syncEnvironment(weatherCity, weatherTemp, weatherCondition,
+                                        ms.mediaPresent, ms.mediaTitle, ms.mediaArtist))
+            dirty = true;
         if (lockScreen->studioActive())
             lockScreen->setSidebarPresent(lockscreenSidebar() != nullptr, now);
         else if (!lockScreen->studioVisible())
@@ -2102,17 +2110,19 @@ void Manager::pollTimers(double now) {
     // Always drain an in-flight probe, even with the panel closed, so a probe
     // that was running when it closed cannot leak its pipe. Only a live panel
     // asks for the periodic refresh.
-    if (sysctl.poll() && ccOpen) dirty = true;
-    if (ccOpen) {
+    const bool lockUp = lockScreen && lockScreen->active();
+    if (sysctl.poll() && (ccOpen || lockUp)) dirty = true;
+    if (ccOpen || lockUp) {
         // Keep the reading fresh so an external change (a keyboard volume key,
-        // NetworkManager) shows up while the panel is visible.
+        // NetworkManager) shows up while the panel is visible, and so the lock
+        // screen media widget stays live.
         sysctl.requestRefresh(4.0);
     }
 
     // Widgets: repaint the analog clock when the wall second changes, and
     // re-probe the battery every few seconds. The tablet status bar shows the
     // clock too, so the second tick stays alive even without any widgets.
-    if (!widgets.empty() || tabletMode) {
+    if (!widgets.empty() || tabletMode || (lockScreen && lockScreen->active())) {
         const time_t sec = time(nullptr);
         if (sec != lastClockSecond) {
             lastClockSecond = sec;

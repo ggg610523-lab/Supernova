@@ -126,20 +126,29 @@ void Manager::layoutControlCenter() {
     const int w = 2 * pad + cols * cell + (cols - 1) * gap;
     const int h = 2 * pad + rows * cell + (rows - 1) * gap;
 
-    // Tablet mode has no taskbar clock to hang off, and the lock screen hides
-    // the one the desktop uses. Both drop the panel out of the top-right corner
-    // instead, the way iOS does (swipe down from the top-right).
+    // Tablet mode has no taskbar clock to hang off, so it drops the panel out
+    // of the top-right corner like iOS. The lock screen also hides the taskbar
+    // clock, so its Control Centre opens from the bottom-right instead, next to
+    // the lock screen's own Control Centre button.
     const bool lockOverlay = lockScreen && lockScreen->active();
-    if (tabletMode || lockOverlay) {
+    if (tabletMode) {
         const int margin = std::max(10, screenW / 64);
         int x = screenW - w - margin;
         if (x < 4) x = 4;
-        int y = tabletMode ? std::max(margin, metrics::kTabletStatusH - 10) : margin;
+        int y = std::max(margin, metrics::kTabletStatusH - 10);
         if (y + h > screenH - 4) y = std::max(4, screenH - 4 - h);
         ccRect = Rect{x, y, w, h};
         ccAnchorX = clampi(screenW - margin, ccRect.x, ccRect.right());
-        ccAnchorY = clampi(tabletMode ? metrics::kTabletStatusH : margin, ccRect.y,
-                           ccRect.bottom());
+        ccAnchorY = clampi(metrics::kTabletStatusH, ccRect.y, ccRect.bottom());
+    } else if (lockOverlay) {
+        const int margin = std::max(10, screenW / 64);
+        int x = screenW - w - margin;
+        if (x < 4) x = 4;
+        int y = screenH - h - margin;
+        if (y < 4) y = 4;
+        ccRect = Rect{x, y, w, h};
+        ccAnchorX = clampi(screenW - margin, ccRect.x, ccRect.right());
+        ccAnchorY = clampi(screenH - margin, ccRect.y, ccRect.bottom());
     } else {
         // Anchored above the clock, nudged left so it is not hard against the edge.
         int x = clockRect.right() - w - 4;
@@ -364,17 +373,9 @@ void Manager::activateCcControl(int id) {
     dirty = true;
 }
 
-void Manager::toggleControlCenter() {
-    if (ccOpen) {
-        closeOverlays();
-        return;
-    }
-    if (contextOpen || startOpen || taskViewOpen || altTabOpen) closeOverlays();
-    ccOpen = true;
-    ccHover = -1;
-    ccDrag = -1;
-    // Resolve the launcher row once per open: it comes from the .desktop scan,
-    // which is far too slow to run while a frame is being painted.
+void Manager::resolveCcLaunchers() {
+    // Resolve the launcher row from the .desktop scan. Done at preload so the
+    // first open does not walk the app list while the frame is waiting.
     ccLaunchers.clear();
     struct Want {
         const char* fallback;  // used when no .desktop entry matched
@@ -398,6 +399,55 @@ void Manager::toggleControlCenter() {
         if (found.empty()) found = want.fallback;
         ccLaunchers.push_back(found);
     }
+}
+
+void Manager::preloadControlCenter(Compositor& comp, Text& text) {
+    (void)comp;
+    resolveCcLaunchers();
+    layoutControlCenter();
+    // Decode every Control Centre glyph now, including the inverted slider
+    // glyphs and both halves of the mode switch, so the first open is instant.
+    static const char* const kGlyphs[] = {
+        "lucide-plane", "lucide-wifi", "lucide-bluetooth", "lucide-cable",
+        "lucide-skip-back", "lucide-play", "lucide-pause", "lucide-skip-forward",
+        "lucide-sun", "lucide-volume-2", "lucide-sun-dark", "lucide-volume-2-dark",
+        "lucide-bell-off", "lucide-moon", "lucide-monitor", "lucide-lock",
+        "lucide-camera", "lucide-folder", "lucide-terminal", "lucide-tablet",
+    };
+    std::vector<IconStore::IconRequest> requests;
+    for (const char* g : kGlyphs) requests.push_back({g, g});
+    icons.preload(requests, {24, 32, 36, 48}, IconTheme::Shell);
+    // Warm the fixed labels at the sizes the panel uses at this screen size.
+    const int scale = ccScale();
+    const int cell = metrics::kCcCell * scale / 100;
+    const int gap = std::max(2, metrics::kCcGap * scale / 100);
+    const int wide = 2 * cell + gap;
+    const int labelPx = std::max(8, int(cell * 0.20));
+    const int mediaTitlePx = std::max(10, int((2 * cell + gap) * 0.17));
+    const int mediaArtistPx = std::max(9, int((2 * cell + gap) * 0.13));
+    const std::string labels[] = {
+        i18n::tr("No media"), i18n::tr("Not playing"), i18n::tr("Show desktop"),
+        i18n::tr("Tablet mode"), i18n::tr("Light mode"),
+    };
+    for (const std::string& s : labels) {
+        text.get(s, labelPx, Weight::Medium);
+    }
+    text.get(i18n::tr("No media"), mediaTitlePx, Weight::Medium);
+    text.get(i18n::tr("Not playing"), mediaTitlePx, Weight::Medium);
+    text.get("A", mediaArtistPx, Weight::Regular);
+    (void)wide;
+}
+
+void Manager::toggleControlCenter() {
+    if (ccOpen) {
+        closeOverlays();
+        return;
+    }
+    if (contextOpen || startOpen || taskViewOpen || altTabOpen) closeOverlays();
+    ccOpen = true;
+    ccHover = -1;
+    ccDrag = -1;
+    if (ccLaunchers.empty()) resolveCcLaunchers();
     layoutControlCenter();
     sysctl.requestRefresh();
     grabPointer();

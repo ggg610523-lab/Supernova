@@ -330,11 +330,23 @@ struct LockScreen::Impl {
     double lastPoll = 0.0;
     double suppressUntil = 0.0;
     int lastMinute = -1;
+    int lastSecond = -1;
+    // Weather and media pushed by the shell from its own probes so the clock
+    // widgets are live instead of placeholder values.
+    std::string weatherCity = "Cupertino";
+    int weatherTemp = 72;
+    std::string weatherCondition = "Partly Cloudy";
+    bool mediaPresent = false;
+    std::string mediaTitle;
+    std::string mediaArtist;
 
     // iOS-style lock surface: the clock layer is shown first; tapping, pressing
     // Enter or swiping up raises the passcode layer.
     bool credentialSheet = false;
     bool keypad = true;
+    // Setting: when false the sheet uses the macOS-style profile and password
+    // field instead of the mobile PIN keypad.
+    bool keypadEnabled = true;
     // Unlock animation: the passcode layer slides down and the whole lock
     // surface fades while the desktop underneath is already painted.
     bool closing = false;
@@ -731,7 +743,7 @@ struct LockScreen::Impl {
         mode = m;
         active = true;
         credentialSheet = (m == Mode::Login);
-        keypad = true;
+        keypad = keypadEnabled;
         closing = false;
         closeStart = 0.0;
         pointerDown = false;
@@ -745,6 +757,7 @@ struct LockScreen::Impl {
         reveal.configureIOS(0.28, 0.86);
         revealDirty = true;
         lastMinute = -1;
+        lastSecond = -1;
         entranceStart = nowMs();
         slideshowLast = nowMs();
         studio = false;
@@ -774,9 +787,11 @@ struct LockScreen::Impl {
     }
 
     // ------------------------------------------------------- system probes
-    void probeStats(double now) {
-        if (now - lastStats < 1000.0) return;
+    bool probeStats(double now) {
+        if (now - lastStats < 1000.0) return false;
         lastStats = now;
+        const int oldCpu = cpuPct, oldRam = ramPct, oldBat = batteryPct;
+        const bool oldHas = hasBattery, oldCh = batteryCharging;
         if (FILE* f = std::fopen("/proc/stat", "r")) {
             char line[256] = {};
             if (std::fgets(line, sizeof line, f)) {
@@ -818,6 +833,8 @@ struct LockScreen::Impl {
             if (std::fgets(st, sizeof st, f)) batteryCharging = std::strncmp(st, "Charging", 8) == 0;
             std::fclose(f);
         }
+        return oldCpu != cpuPct || oldRam != ramPct || oldBat != batteryPct ||
+               oldHas != hasBattery || oldCh != batteryCharging;
     }
 
     // --------------------------------------------------------- wallpaper GL
@@ -931,12 +948,17 @@ struct LockScreen::Impl {
             reveal.value = 1.0;
         }
         mode = mode;
+        if (probeStats(now)) changed = true;
         if (mode == Mode::Lock) {
             const time_t t = time(nullptr);
             struct tm lt {};
             localtime_r(&t, &lt);
             if (lt.tm_min != lastMinute) {
                 lastMinute = lt.tm_min;
+                changed = true;
+            }
+            if (lt.tm_sec != lastSecond) {
+                lastSecond = lt.tm_sec;
                 changed = true;
             }
         }
@@ -971,7 +993,6 @@ struct LockScreen::Impl {
             }
         }
         if (studio) {
-            probeStats(now);
             const double dt = lastStudioTick > 0.0
                                   ? std::clamp((now - lastStudioTick) / 1000.0, 0.0, 0.05)
                                   : 1.0 / 60.0;
@@ -1248,7 +1269,8 @@ struct LockScreen::Impl {
     }
 
     void drawLockWidget(Compositor& comp, Text& main, Text& clockFace, const LockWidget& w,
-                        const Rect& view, float a, bool liquidGlass, const GlassSettings& glass) {
+                        const Rect& view, float a, bool liquidGlass, const GlassSettings& glass,
+                        float uiScale) {
         const Rect r = widgetRect(w, view);
         if (r.empty()) return;
         const float rad = std::min(22.0f, r.h * 0.28f);
@@ -1281,7 +1303,11 @@ struct LockScreen::Impl {
         const Color white = rgb(0xFFFFFF);
         const Color muted = rgb(0xFFFFFF, 0.70f);
         const int pad = std::max(8, int(r.h * 0.16f));
-        const float k = std::clamp(r.h / 84.0f, 0.72f, 1.35f);
+        // Preview cards are a scaled-down copy of the full lock screen, so the
+        // layout scale comes from the view scale rather than raw pixel height;
+        // otherwise preview text stays full size and spills out of its widget.
+        const float k = std::clamp(r.h / std::max(1.0f, 84.0f * uiScale), 0.72f, 1.35f) *
+                        uiScale;
         const time_t nowT = time(nullptr);
         struct tm lt {};
         localtime_r(&nowT, &lt);
@@ -1294,9 +1320,12 @@ struct LockScreen::Impl {
                 comp.drawRect(Rect(sx - sunR, sy - sunR, sunR * 2, sunR * 2), float(sunR), rgb(0xFFD166), a);
                 comp.drawRect(Rect(sx - sunR * 2 - 3, sy + 2, sunR * 2 + 16, sunR),
                               float(sunR) * 0.5f, rgb(0xFFFFFF, 0.92f), a);
-                drawTextLeft(comp, main, "22\u00B0", int(24 * k), Weight::Bold, white,
+                drawTextLeft(comp, main, std::to_string(weatherTemp) + "\u00B0",
+                             int(24 * k), Weight::Bold, white,
                              sx + sunR * 2 + 16, sy - int(7 * k), a);
-                drawTextLeft(comp, main, "Clear \u00B7 Sunny", int(11 * k), Weight::Medium, muted,
+                drawTextLeft(comp, main,
+                             weatherCondition.empty() ? std::string("Clear") : weatherCondition,
+                             int(11 * k), Weight::Medium, muted,
                              sx + sunR * 2 + 16, sy + int(14 * k), a);
                 break;
             }
@@ -1389,29 +1418,50 @@ struct LockScreen::Impl {
                 comp.drawRect(Rect(nx - 5, cy + int(4 * k), 10, 8), 5.0f, accent, a);
                 comp.drawRect(Rect(nx + 4, cy - int(14 * k), 3, int(19 * k)), 1.5f, accent, a);
                 comp.drawRect(Rect(nx + 4, cy - int(14 * k), int(9 * k), 4), 2.0f, accent, a);
-                drawTextLeft(comp, main, "Now Playing", int(11 * k), Weight::Medium, muted,
-                             nx + int(20 * k), cy - int(8 * k), a);
-                drawTextLeft(comp, main, "Ambient Mix", int(15 * k), Weight::Bold, white,
-                             nx + int(20 * k), cy + int(9 * k), a);
+                const bool has = mediaPresent && !mediaTitle.empty();
+                const std::string line = has && !mediaArtist.empty() ? mediaArtist : "Now Playing";
+                const int textX = nx + int(20 * k);
+                const int maxW = std::max(10, r.right() - pad - textX);
+                int smallPx = std::max(7, int(11 * k));
+                int mainPx = std::max(8, int(15 * k));
+                while (smallPx > 7 && main.measure(line, smallPx, Weight::Medium) > maxW) --smallPx;
+                const std::string title = has ? mediaTitle : std::string("No media");
+                std::string shown = title;
+                while (mainPx > 8 && main.measure(shown, mainPx, Weight::Bold) > maxW) --mainPx;
+                while (shown.size() > 1 && main.measure(shown, mainPx, Weight::Bold) > maxW) {
+                    shown.pop_back();
+                }
+                drawTextLeft(comp, main, line, smallPx, Weight::Medium, muted, textX,
+                             cy - int(8 * k), a);
+                drawTextLeft(comp, main, shown, mainPx, Weight::Bold, white, textX,
+                             cy + int(9 * k), a);
                 break;
             }
             case LockWidgetKind::System: {
-                drawTextLeft(comp, main, "System", int(11 * k), Weight::Medium, muted,
-                             r.x + pad, r.y + r.h / 2 - int(11 * k), a);
-                const int barX = r.x + pad + int(52 * k);
-                const int barW = std::max(20, r.w - pad * 2 - int(52 * k));
-                const int barH = std::max(5, int(6 * k));
-                const int y1 = r.y + r.h / 2 - int(9 * k);
-                const int y2 = r.y + r.h / 2 + int(7 * k);
-                drawTextLeft(comp, main, "CPU " + std::to_string(cpuPct) + "%", int(10 * k),
-                             Weight::Medium, white, r.x + pad, r.y + r.h / 2 + int(8 * k), a);
-                (void)barX;
-                comp.drawRect(Rect(r.x + pad, y1, barW, barH), barH * 0.5f, rgb(0xFFFFFF, 0.18f), a);
-                comp.drawRect(Rect(r.x + pad, y1, int(barW * cpuPct / 100.0f), barH), barH * 0.5f, accent, a);
-                comp.drawRect(Rect(r.x + pad, y2, barW, barH), barH * 0.5f, rgb(0xFFFFFF, 0.18f), a);
-                comp.drawRect(Rect(r.x + pad, y2, int(barW * ramPct / 100.0f), barH), barH * 0.5f, rgb(0x34C759), a);
-                drawTextRight(comp, main, "RAM " + std::to_string(ramPct) + "%", int(10 * k),
-                              Weight::Medium, white, r.right() - pad, r.y + r.h / 2 - int(17 * k), a);
+                const int rowH = std::max(8, (r.h - pad * 2) / 3);
+                const int cx = r.x + pad;
+                const int rx = r.right() - pad;
+                const int row0 = r.y + pad + rowH / 2;
+                const int row1 = row0 + rowH;
+                const int row2 = row1 + rowH;
+                drawTextLeft(comp, main, "System", std::max(7, int(11 * k)), Weight::Medium, muted,
+                             cx, row0, a);
+                const int barH = std::max(3, int(5 * k));
+                const auto barRow = [&](const std::string& label, int pct, int cy, const Color& col) {
+                    const int px = std::max(7, int(10 * k));
+                    const TextTex lab = main.get(label, px, Weight::Medium);
+                    drawTextLeft(comp, main, label, px, Weight::Medium, white, cx, cy, a);
+                    const int bx = cx + (lab.tex ? lab.w : 0) + std::max(4, int(8 * k));
+                    const int bw = std::max(6, rx - bx);
+                    comp.drawRect(Rect(bx, cy - barH / 2, bw, barH), barH * 0.5f,
+                                  rgb(0xFFFFFF, 0.18f), a);
+                    comp.drawRect(Rect(bx, cy - barH / 2,
+                                       std::max(1, int(bw * std::clamp(pct, 0, 100) / 100.0f)),
+                                       barH),
+                                  barH * 0.5f, col, a);
+                };
+                barRow("CPU " + std::to_string(cpuPct) + "%", cpuPct, row1, accent);
+                barRow("RAM " + std::to_string(ramPct) + "%", ramPct, row2, rgb(0x34C759));
                 break;
             }
             case LockWidgetKind::Text: {
@@ -2921,7 +2971,7 @@ bool LockScreen::handleKey(uint32_t sym, const std::string& typed, bool pressed)
             }
             if (impl_->mode == Mode::Lock) {
                 impl_->credentialSheet = false;
-                impl_->keypad = true;
+                impl_->keypad = impl_->keypadEnabled;
                 return true;
             }
             return false;
@@ -2960,6 +3010,26 @@ float LockScreen::studioSidebarProgress() const {
 
 void LockScreen::preloadSidebar(bool present, double nowMs) {
     if (impl_) impl_->preloadSidebar(present, nowMs);
+}
+
+void LockScreen::setKeypadEnabled(bool on) {
+    if (!impl_) return;
+    impl_->keypadEnabled = on;
+    if (!on) impl_->keypad = false;
+}
+
+bool LockScreen::syncEnvironment(const std::string& city, int temp,
+                                 const std::string& condition, bool mediaOn,
+                                 const std::string& title, const std::string& artist) {
+    if (!impl_) return false;
+    bool changed = false;
+    if (impl_->weatherCity != city) { impl_->weatherCity = city; changed = true; }
+    if (impl_->weatherTemp != temp) { impl_->weatherTemp = temp; changed = true; }
+    if (impl_->weatherCondition != condition) { impl_->weatherCondition = condition; changed = true; }
+    if (impl_->mediaPresent != mediaOn) { impl_->mediaPresent = mediaOn; changed = true; }
+    if (impl_->mediaTitle != title) { impl_->mediaTitle = title; changed = true; }
+    if (impl_->mediaArtist != artist) { impl_->mediaArtist = artist; changed = true; }
+    return changed;
 }
 
 void LockScreen::setSidebarPresent(bool present, double nowMs) {
@@ -3009,7 +3079,7 @@ bool LockScreen::controllerNav(int dx, int dy, bool activate, bool back) {
         }
         if (impl_->mode == Mode::Lock) {
             impl_->credentialSheet = false;
-            impl_->keypad = true;
+            impl_->keypad = impl_->keypadEnabled;
             return true;
         }
         return false;
@@ -3140,14 +3210,14 @@ bool LockScreen::pointerButton(int x, int y, unsigned button, bool pressed) {
             }
             return true;
         }
-    } else if (impl_->keypadToggleRect.contains(x, y)) {
+    } else if (impl_->keypadEnabled && impl_->keypadToggleRect.contains(x, y)) {
         impl_->keypad = true;
         return true;
     }
     if (impl_->unlockRect.contains(x, y)) return impl_->submit();
     if (impl_->mode == Mode::Lock && impl_->cancelRect.contains(x, y)) {
         impl_->credentialSheet = false;
-        impl_->keypad = true;
+        impl_->keypad = impl_->keypadEnabled;
         impl_->password.clear();
         impl_->error.clear();
         return true;
@@ -3197,8 +3267,13 @@ static void drawLockContent(LockScreen::Impl& d, Compositor& comp, Text& text, I
     const float ea = a * (0.15f + 0.85f * entrance);
 
     // Widgets sit under the clock, except the clock stays the hero.
+    const float uiScale =
+        preview ? std::min(float(view.w) / float(std::max(1, screenW)),
+                           float(view.h) / float(std::max(1, screenH)))
+                : 1.0f;
     for (const LockWidget& w : d.cfg.widgets) {
-        d.drawLockWidget(comp, text, *d.faceFor(text), w, view, ea, liquidGlass, glass);
+        d.drawLockWidget(comp, text, *d.faceFor(text), w, view, ea, liquidGlass, glass,
+                         uiScale);
     }
 
     // The clock is drawn with a vertical entrance offset; temporarily shift the
@@ -3228,18 +3303,19 @@ static void drawLockContent(LockScreen::Impl& d, Compositor& comp, Text& text, I
         drawTextLeft(comp, text, selected->display, touch ? 11 : 12, Weight::Medium,
                      rgb(0xFFFFFF, 0.58f), pad, statusY + 8, a);
     }
-    const int bw = touch ? 24 : 26;
-    const int bh = touch ? 12 : 13;
-    const Rect batt(uiX + uiW - pad - bw, uiY + statusY + 3, bw, bh);
-    comp.drawRect(Rect(batt.x, batt.y, batt.w, 2), 1.0f, rgb(0xFFFFFF, 0.72f), a);
-    comp.drawRect(Rect(batt.x, batt.bottom() - 2, batt.w, 2), 1.0f, rgb(0xFFFFFF, 0.72f), a);
-    comp.drawRect(Rect(batt.x, batt.y, 2, batt.h), 1.0f, rgb(0xFFFFFF, 0.72f), a);
-    comp.drawRect(Rect(batt.right() - 2, batt.y, 2, batt.h), 1.0f, rgb(0xFFFFFF, 0.72f), a);
-    comp.drawRect(Rect(batt.x + 3, batt.y + 3, int((batt.w - 6) * 0.78f), batt.h - 6),
-                  1.5f, white, a * 0.82f);
-    comp.drawRect(Rect(batt.right(), batt.y + batt.h / 3, 2, batt.h / 3), 1.0f,
-                  rgb(0xFFFFFF, 0.62f), a);
-    d.powerButton = Rect(batt.x - 10, batt.y - 8, batt.w + 22, batt.h + 16);
+    // Power symbol instead of the battery glyph. Tapping it still opens the
+    // lock screen's power menu (Sleep / Restart / Shut Down).
+    const int ps = touch ? 24 : 22;
+    const int pwrX = uiX + uiW - pad - ps;
+    const int pwrY = uiY + statusY + 10 - ps / 2;
+    const IconTex pwr = icons.get("lucide-power", ps, IconTheme::Shell);
+    if (pwr.valid()) {
+        comp.drawTex(pwr.tex, Rect(pwrX, pwrY, ps, ps), 0.0f, white, a * 0.88f, true, true);
+    } else {
+        comp.drawRect(Rect(pwrX + 3, pwrY + 3, ps - 6, ps - 6), float(ps) * 0.5f,
+                      rgb(0xFFFFFF, 0.72f), a);
+    }
+    d.powerButton = Rect(pwrX - 10, pwrY - 8, ps + 20, ps + 16);
 
     // Lock controls (Customize + Control Centre) only on the plain clock layer.
     d.customizeButton = Rect();
@@ -3276,24 +3352,31 @@ static void drawLockContent(LockScreen::Impl& d, Compositor& comp, Text& text, I
         comp.drawRect(cc, float(shortcut) / 2.0f, rgb(0xFFFFFF, 0.12f), a);
         const int ccx = cc.x + cc.w / 2;
         const int ccy = cc.y + cc.h / 2;
-        const int pillW = std::max(14, int(shortcut * 0.44f));
-        const int pillH = std::max(5, int(shortcut * 0.14f));
-        const int knob = pillH + 2;
-        const int topY = ccy - pillH - 3;
-        const int botY = ccy + 4;
-        comp.drawRect(Rect(ccx - pillW / 2, topY, pillW, pillH), float(pillH) / 2.0f,
-                      rgb(0xFFFFFF, 0.94f), a);
-        comp.drawRect(Rect(ccx - pillW / 2, botY, pillW, pillH), float(pillH) / 2.0f,
-                      rgb(0xFFFFFF, 0.94f), a);
-        comp.drawRect(Rect(ccx - pillW / 2 + 2, topY + (pillH - knob) / 2, knob, knob),
-                      float(knob) / 2.0f, rgb(0x1C1C1E), a);
-        comp.drawRect(Rect(ccx + pillW / 2 - knob - 2, botY + (pillH - knob) / 2, knob, knob),
-                      float(knob) / 2.0f, rgb(0x1C1C1E), a);
+        // Clean two-slider glyph: bright white tracks with round white knobs.
+        const int trackW = std::max(18, int(shortcut * 0.52f));
+        const int trackH = std::max(3, int(shortcut * 0.06f));
+        const int knobR = std::max(4, int(shortcut * 0.09f));
+        const int rowGap = std::max(6, int(shortcut * 0.15f));
+        for (int i = 0; i < 2; ++i) {
+            const int ly = ccy + (i == 0 ? -rowGap : rowGap);
+            comp.drawRect(Rect(ccx - trackW / 2, ly - trackH / 2, trackW, trackH),
+                          float(trackH) / 2.0f, rgb(0xFFFFFF, 0.88f), a);
+            const int kx = ccx - trackW / 2 + (i == 0 ? trackW / 3 : trackW * 2 / 3);
+            comp.drawRect(Rect(kx - knobR, ly - knobR, knobR * 2, knobR * 2), float(knobR),
+                          rgb(0xFFFFFF), a);
+        }
         d.ccButton = cc;
+        drawTextCentered(comp, text, i18n::tr("Control Centre"), 10, Weight::Medium,
+                         rgb(0xFFFFFF, 0.72f),
+                         Rect(cc.x - 30, cc.bottom() + 8, cc.w + 60, 16), a);
 
-        const int hw = std::min(180, int(screenW * 0.34f));
-        comp.drawRect(Rect((screenW - hw) / 2, screenH - 16, hw, 5), 2.5f,
-                      rgb(0xFFFFFF, 0.82f), a);
+        // iPhone-style home indicator belongs to the touch layout only, not the
+        // desktop lock screen.
+        if (touch) {
+            const int hw = std::min(180, int(screenW * 0.34f));
+            comp.drawRect(Rect((screenW - hw) / 2, screenH - 16, hw, 5), 2.5f,
+                          rgb(0xFFFFFF, 0.82f), a);
+        }
     }
 
     // ------------------------------------------------------ passcode layer
@@ -3304,10 +3387,11 @@ static void drawLockContent(LockScreen::Impl& d, Compositor& comp, Text& text, I
             int(screenH * (d.mode == LockScreen::Mode::Login ? (touch ? 0.36f : 0.34f) : (touch ? 0.34f : 0.30f))) +
             uiShift;
 
+        const bool macStyle = !d.keypad;
         d.userRects.clear();
-        if (d.mode == LockScreen::Mode::Login) {
+        if (d.mode == LockScreen::Mode::Login || macStyle) {
             int uy = titleY - 58;
-            if (d.users.size() > 1) {
+            if (d.mode == LockScreen::Mode::Login && d.users.size() > 1) {
                 const int chip = touch ? 34 : 30;
                 const int gap = 8;
                 const int maxChips = std::min<int>(5, int(d.users.size()));
@@ -3350,34 +3434,37 @@ static void drawLockContent(LockScreen::Impl& d, Compositor& comp, Text& text, I
                          avatarRect.right() + 10, avatarRect.y + av / 2, a);
         }
 
-        drawTextCentered(comp, text,
-                         i18n::tr(d.mode == LockScreen::Mode::Login ? "Enter Password" : "Enter Passcode"),
-                         touch ? 15 : 15, Weight::Medium, rgb(0xFFFFFF, 0.92f),
-                         Rect(0, titleY, screenW, 20), a);
+        if (!macStyle) {
+            drawTextCentered(comp, text,
+                             i18n::tr(d.mode == LockScreen::Mode::Login ? "Enter Password" : "Enter Passcode"),
+                             touch ? 15 : 15, Weight::Medium, rgb(0xFFFFFF, 0.92f),
+                             Rect(0, titleY, screenW, 20), a);
 
-        const int dotsY = titleY + 34;
-        const int count = std::min<int>(12, int(d.password.size()));
-        const int slots = std::max(6, count);
-        const int dot = touch ? 9 : 8;
-        const int gap = touch ? 18 : 16;
-        const int total = slots * gap - (gap - dot);
-        int dx = (screenW - total) / 2;
-        for (int i = 0; i < slots; ++i) {
-            const Rect r(dx, dotsY, dot, dot);
-            comp.drawRect(r, float(dot) / 2.0f, i < count ? white : rgb(0xFFFFFF, 0.22f), a);
-            dx += gap;
-        }
-
-        if (d.keypad && !d.password.empty()) {
-            d.unlockRect = Rect(dx + 4, dotsY - 10, 30, 30);
-            comp.drawRect(d.unlockRect, 15.0f, accent, a);
-            comp.drawRectRotated(d.unlockRect.x + 9, d.unlockRect.y + 15, 9, 2.0f, -0.7f, 1.0f, white, a);
-            comp.drawRectRotated(d.unlockRect.x + 16, d.unlockRect.y + 13, 15, 2.0f, 0.6f, 1.0f, white, a);
+            const int dotsY = titleY + 34;
+            const int count = std::min<int>(12, int(d.password.size()));
+            const int slots = std::max(6, count);
+            const int dot = touch ? 9 : 8;
+            const int gap = touch ? 18 : 16;
+            const int total = slots * gap - (gap - dot);
+            int dx = (screenW - total) / 2;
+            for (int i = 0; i < slots; ++i) {
+                const Rect r(dx, dotsY, dot, dot);
+                comp.drawRect(r, float(dot) / 2.0f, i < count ? white : rgb(0xFFFFFF, 0.22f), a);
+                dx += gap;
+            }
+            if (!d.password.empty()) {
+                d.unlockRect = Rect(dx + 4, dotsY - 10, 30, 30);
+                comp.drawRect(d.unlockRect, 15.0f, accent, a);
+                comp.drawRectRotated(d.unlockRect.x + 9, d.unlockRect.y + 15, 9, 2.0f, -0.7f, 1.0f, white, a);
+                comp.drawRectRotated(d.unlockRect.x + 16, d.unlockRect.y + 13, 15, 2.0f, 0.6f, 1.0f, white, a);
+            } else {
+                d.unlockRect = Rect{};
+            }
         } else {
             d.unlockRect = Rect{};
         }
 
-        int y = dotsY + 42;
+        int y = macStyle ? titleY + 18 : titleY + 34 + 42;
         if (!d.error.empty()) {
             drawTextCentered(comp, text, d.error, touch ? 13 : 12, Weight::Regular,
                              rgb(0xFF453A), Rect(pad, y - 8, screenW - 2 * pad, 20), a);
@@ -3451,8 +3538,9 @@ static void drawLockContent(LockScreen::Impl& d, Compositor& comp, Text& text, I
             comp.drawRect(d.fieldRect, 14.0f,
                           d.error.empty() ? rgb(0xFFFFFF, 0.14f) : rgb(0xFF453A, 0.72f), a);
             if (d.password.empty()) {
-                drawTextLeft(comp, text, i18n::tr("Password"), touch ? 16 : 15,
-                             Weight::Regular, dim, d.fieldRect.x + 18,
+                drawTextLeft(comp, text,
+                             i18n::tr(macStyle ? "Enter Password" : "Password"),
+                             touch ? 16 : 15, Weight::Regular, dim, d.fieldRect.x + 18,
                              d.fieldRect.y + d.fieldRect.h / 2, a);
             } else {
                 int px = d.fieldRect.x + 18;
@@ -3466,9 +3554,11 @@ static void drawLockContent(LockScreen::Impl& d, Compositor& comp, Text& text, I
                                 d.fieldRect.h - 8);
             comp.drawRect(d.unlockRect, float(d.unlockRect.h) / 2.0f, accent, a);
             drawTextCentered(comp, text, ">", 21, Weight::Bold, white, d.unlockRect, a);
-            d.keypadToggleRect = Rect(screenW / 2 - 82, d.fieldRect.bottom() + 18, 164, 32);
-            drawTextCentered(comp, text, i18n::tr("Use PIN keypad"), touch ? 14 : 13,
-                             Weight::Medium, rgb(0xFFFFFF, 0.72f), d.keypadToggleRect, a);
+            if (d.keypadEnabled) {
+                d.keypadToggleRect = Rect(screenW / 2 - 82, d.fieldRect.bottom() + 18, 164, 32);
+                drawTextCentered(comp, text, i18n::tr("Use PIN keypad"), touch ? 14 : 13,
+                                 Weight::Medium, rgb(0xFFFFFF, 0.72f), d.keypadToggleRect, a);
+            }
         }
 
         d.cancelRect = Rect(screenW / 2 - 60, screenH - (touch ? 72 : 64), 120, 30);
@@ -3479,9 +3569,11 @@ static void drawLockContent(LockScreen::Impl& d, Compositor& comp, Text& text, I
             d.cancelRect = Rect{};
         }
 
-        const int hw = std::min(180, int(screenW * 0.34f));
-        comp.drawRect(Rect((screenW - hw) / 2, screenH - 16, hw, 5), 2.5f,
-                      rgb(0xFFFFFF, 0.82f), a);
+        if (touch) {
+            const int hw = std::min(180, int(screenW * 0.34f));
+            comp.drawRect(Rect((screenW - hw) / 2, screenH - 16, hw, 5), 2.5f,
+                          rgb(0xFFFFFF, 0.82f), a);
+        }
     }
 
     if (d.powerMenu && !preview) {

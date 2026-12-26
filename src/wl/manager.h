@@ -480,6 +480,10 @@ private:
     void openRingMenu();
     void toggleTaskView();
     void toggleControlCenter();
+    void resolveCcLaunchers();
+    // Warms the launcher row, layout, glyphs and labels during startup so the
+    // Control Centre opens immediately on the first click.
+    void preloadControlCenter(Compositor& comp, Text& text);
     bool overlayOpen() const;
     bool pointInOverlaySurface(int x, int y) const;
     // The top-most managed client whose frame contains the point (chrome areas
@@ -1218,6 +1222,7 @@ private:
     // ~/.config/win11wm/desktop-no-overlap and toggled from the desktop menu.
     bool desktopNoOverlap = true;
     bool liquidGlass = true;          // glass shader on the taskbar and widgets
+    bool lockKeypad = true;           // mobile PIN keypad on the lock screen
     GlassSettings glass;              // tunable liquid-glass shader values
     Point desktopIconGrab;                // pointer offset inside the cell at grab
     Point desktopIconPressPos;            // where the press landed (slop test)
@@ -1398,6 +1403,7 @@ private:
 
     // ---- Control Centre
     bool ccOpen = false;
+    bool ccPreloaded = false;
     double ccAnim = 0.0;
     motion::Spring ccSpring;
     Rect ccRect;                       // the frosted panel

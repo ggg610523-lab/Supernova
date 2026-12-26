@@ -391,6 +391,8 @@ int Manager::run(const Options& options) {
     desktopIconPlacement = loadDesktopIconPlacement();
     desktopNoOverlap = loadDesktopNoOverlap();
     liquidGlass = loadLiquidGlass();
+    lockKeypad = loadLockKeypad();
+    if (lockScreen) lockScreen->setKeypadEnabled(lockKeypad);
     glass = loadGlassSettings();
     wallpaperSwitcher.init(assetDir);
     wallpaperSwitcher.preload(comp);
@@ -528,6 +530,7 @@ void Manager::loop() {
             if (wallpaperSwitcher.active()) dirty = true;
             if (!wallpaperSwitcher.captured()) {
                 XUngrabKeyboard(dpy, CurrentTime);
+                lockKeyboardGrab = false;
                 ungrabPointer();
             }
             updateDesktopLongPress();
@@ -595,6 +598,7 @@ void Manager::loop() {
             if (lockScreen->active()) timeout = 16;
             else if (timeout < 0 || 1000 < timeout) timeout = 1000;
         }
+        syncLockKeyboardGrab();
         // A press on the home screen is waiting to turn into a long press, and the
         // hold is judged on a timer, so the loop has to wake often enough for it to
         // land on time instead of a whole poll interval late.
@@ -620,6 +624,8 @@ void Manager::reloadSettingsFromDisk() {
     }
     desktopNoOverlap = loadDesktopNoOverlap();
     liquidGlass = loadLiquidGlass();
+    lockKeypad = loadLockKeypad();
+    if (lockScreen) lockScreen->setKeypadEnabled(lockKeypad);
     glass = loadGlassSettings();
     const bool wantTablet = loadTabletMode();
     if (wantTablet != tabletMode && !modeSwitching) setTabletMode(wantTablet);
@@ -644,7 +650,12 @@ void Manager::tickAnimations(double now) {
     // The lock/greeter screen owns the frame while it is up, and its idle path
     // watches logind's LockedHint so `loginctl lock-session` opens it.
     if (lockScreen && lockScreen->tick(now)) dirty = true;
+    syncLockKeyboardGrab();
     if (lockScreen && lockScreen->active()) {
+        const auto& ms = sysctl.state();
+        if (lockScreen->syncEnvironment(weatherCity, weatherTemp, weatherCondition,
+                                        ms.mediaPresent, ms.mediaTitle, ms.mediaArtist))
+            dirty = true;
         if (lockScreen->studioActive())
             lockScreen->setSidebarPresent(lockscreenSidebar() != nullptr, now);
         else if (!lockScreen->studioVisible())
@@ -836,11 +847,15 @@ void Manager::tickAnimations(double now) {
     // Always drain an in-flight probe, even with the panel closed, so a probe
     // that was running when it closed cannot leak its pipe. Only a live panel
     // asks for the periodic refresh.
-    if (sysctl.poll() && ccOpen) dirty = true;
-    if (ccOpen) {
+    const bool lockUp = lockScreen && lockScreen->active();
+    if (sysctl.poll() && (ccOpen || lockUp)) dirty = true;
+    if (ccOpen || lockUp) {
         // Keep the reading fresh so an external change (a keyboard volume key,
-        // NetworkManager) shows up while the panel is visible.
+        // NetworkManager) shows up while the panel is visible, and so the lock
+        // screen media widget stays live.
         sysctl.requestRefresh(4.0);
+    }
+    if (ccOpen) {
         if (!ccControls.empty() && ccAnim < 1.0) layoutControlCenter();
     } else if (ccAnim <= 0.0 && !ccControls.empty()) {
         ccControls.clear();
@@ -871,7 +886,7 @@ void Manager::tickAnimations(double now) {
     // Widgets: repaint the analog clock when the wall second changes, and
     // re-probe the battery every few seconds. The tablet status bar shows the
     // clock too, so the second tick stays alive even without any widgets.
-    if (!widgets.empty() || tabletMode) {
+    if (!widgets.empty() || tabletMode || (lockScreen && lockScreen->active())) {
         const time_t sec = time(nullptr);
         if (sec != lastClockSecond) {
             lastClockSecond = sec;
@@ -1567,6 +1582,7 @@ void Manager::closeOverlays() {
     if (was) {
         ungrabPointer();
         XUngrabKeyboard(dpy, CurrentTime);
+        lockKeyboardGrab = false;
     }
     dirty = true;
 }
@@ -2672,6 +2688,18 @@ void Manager::ungrabPointer() {
     XUngrabPointer(dpy, CurrentTime);
 }
 
+void Manager::syncLockKeyboardGrab() {
+    if (!dpy) return;
+    const bool want = lockScreen && lockScreen->active();
+    if (want && !lockKeyboardGrab) {
+        XGrabKeyboard(dpy, root, False, GrabModeAsync, GrabModeAsync, CurrentTime);
+        lockKeyboardGrab = true;
+    } else if (!want && lockKeyboardGrab) {
+        XUngrabKeyboard(dpy, CurrentTime);
+        lockKeyboardGrab = false;
+    }
+}
+
 namespace {
 // Launchpad transition presets. Enter is critically damped at a moderate
 // frequency, so the field arrives without the overshoot that would push the
@@ -2926,6 +2954,7 @@ void Manager::cancelDesktopRename() {
     desktopRenameText.clear();
     ungrabPointer();
     XUngrabKeyboard(dpy, CurrentTime);
+    lockKeyboardGrab = false;
     dirty = true;
 }
 
@@ -2988,6 +3017,7 @@ void Manager::closeConfirmDelete() {
     confirmDeleteName.clear();
     ungrabPointer();
     XUngrabKeyboard(dpy, CurrentTime);
+    lockKeyboardGrab = false;
     dirty = true;
 }
 

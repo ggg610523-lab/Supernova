@@ -182,6 +182,10 @@ void Manager::render() {
         preloadPending = false;
         preloadAssets();
     }
+    if (!ccPreloaded) {
+        ccPreloaded = true;
+        preloadControlCenter(comp, text);
+    }
     // Benchmark hook (WIN11WM_LAYERS): a bitmask that skips whole layers, so a
     // headless run can attribute GPU time to a specific part of the shell.
     // Unset in normal use, where every layer is drawn.

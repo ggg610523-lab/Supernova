@@ -25,6 +25,7 @@ enum SettingId {
     kSetLight = 1,
     kSetNight,
     kSetLiquidGlass,
+    kSetLockKeypad,
     kSetGlassBlur,
     kSetGlassRefraction,
     kSetGlassChroma,
@@ -381,6 +382,9 @@ void Manager::layoutSettings() {
                 true, s.dndPresent ? s.dnd : dnd);
             add(out, kSetOverlap, i18n::tr("Prevent icon overlap"),
                 i18n::tr("Keep icons out of a widget's way"), true, desktopNoOverlap);
+            add(out, kSetLockKeypad, i18n::tr("Mobile PIN keypad"),
+                i18n::tr("Use the touch PIN keypad instead of a macOS-style login bar"),
+                true, lockKeypad);
             add(out, kSetLock, i18n::tr("Lock screen"), i18n::tr("Lock the session now"),
                 false, false, s.lockPresent);
             add(out, kSetScreenshot, i18n::tr("Screenshot"),
@@ -609,6 +613,11 @@ void Manager::activateSettingsRow(int id) {
         case kSetLiquidGlass:
             liquidGlass = !liquidGlass;
             saveLiquidGlass(liquidGlass);
+            break;
+        case kSetLockKeypad:
+            lockKeypad = !lockKeypad;
+            saveLockKeypad(lockKeypad);
+            if (lockScreen) lockScreen->setKeypadEnabled(lockKeypad);
             break;
         case kSetLanguage:
             openLanguagePicker();
