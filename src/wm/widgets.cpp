@@ -258,7 +258,12 @@ int Manager::widgetAt(int x, int y) const {
         // being shown is not there at all: it is not drawn, and it must not swallow
         // a press meant for the icon underneath it either.
         if (!widgetOnPage(widgets[i])) continue;
-        if (widgets[i].rect.contains(x, y)) return int(i);
+        Rect r = widgets[i].rect;
+        if (widgets[i].kind == WidgetKind::SmartApps)
+            r = smartDrawnRect(widgets[i], int(i));
+        else if (!tabletMode && i < widgetDraw.size())
+            r = widgetDraw[i];
+        if (r.contains(x, y)) return int(i);
     }
     return -1;
 }
@@ -686,8 +691,111 @@ void Manager::beginWidgetDrag(int index, int x, int y, bool resize) {
     widgetResizing = resize;
     widgetGrab = Point{x - widgets[index].rect.x, y - widgets[index].rect.y};
     hoverWidget = index;
+    if (!tabletMode) {
+        widgetDragBase.clear();
+        widgetDragBase.reserve(widgets.size());
+        for (const Widget& o : widgets) widgetDragBase.push_back(o.rect);
+    }
     grabPointer();
     dirty = true;
+}
+
+void Manager::reflowDesktopWidgets(int dragged) {
+    if (dragged < 0 || dragged >= int(widgets.size())) return;
+    reflowDesktopWidgetsFor(widgets[size_t(dragged)].rect, dragged);
+}
+
+void Manager::reflowDesktopWidgetsFor(const Rect& draggedRect, int skipWidget) {
+    if (tabletMode || !desktopNoOverlap) return;
+    if (widgetDragBase.size() != widgets.size()) {
+        widgetDragBase.resize(widgets.size());
+        for (size_t i = 0; i < widgets.size(); ++i) widgetDragBase[i] = widgets[i].rect;
+    }
+    std::vector<Rect> placed;
+    placed.push_back(draggedRect);
+    const int bottom = screenH - metrics::taskbarH;
+    for (size_t i = 0; i < widgets.size(); ++i) {
+        if (int(i) == skipWidget) continue;
+        const Rect base = widgetDragBase[i];
+        const int maxX = std::max(0, screenW - base.w);
+        const int maxY = std::max(0, bottom - base.h);
+        const auto hitsAny = [&](const Rect& r) {
+            for (const Rect& p : placed)
+                if (r.inflated(12).intersects(p)) return true;
+            return false;
+        };
+        Rect chosen = base;
+        if (hitsAny(base)) {
+            const int step = 32;
+            bool found = false;
+            for (int ring = 1; ring <= 48 && !found; ++ring) {
+                for (int dy = -ring; dy <= ring && !found; ++dy) {
+                    for (int dx = -ring; dx <= ring; ++dx) {
+                        if (std::abs(dx) != ring && std::abs(dy) != ring) continue;
+                        const Rect cand{std::clamp(base.x + dx * step, 0, maxX),
+                                        std::clamp(base.y + dy * step, 0, maxY), base.w,
+                                        base.h};
+                        if (!hitsAny(cand)) {
+                            chosen = cand;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        placed.push_back(chosen);
+        Widget& other = widgets[i];
+        if (other.rect != chosen) {
+            if (other.kind == WidgetKind::SmartApps)
+                seedSmartPanel(int(i), smartDrawnRect(other, int(i)));
+            other.rect = chosen;
+        }
+    }
+}
+
+void Manager::animateWidgetReflow(double dtMs) {
+    const size_t n = widgets.size();
+    if (tabletMode) {
+        widgetDraw.clear();
+        widgetPos.clear();
+        return;
+    }
+    if (widgetDraw.size() != n || widgetPos.size() != n) {
+        widgetDraw.resize(n);
+        widgetPos.resize(n);
+        for (size_t i = 0; i < n; ++i) {
+            widgetDraw[i] = widgets[i].rect;
+            widgetPos[i].reset(motion::Vec2{double(widgets[i].rect.x), double(widgets[i].rect.y)});
+        }
+    }
+    const double dt = std::clamp(dtMs, 0.0, 100.0) / 1000.0;
+    for (size_t i = 0; i < n; ++i) {
+        if (widgets[i].kind == WidgetKind::SmartApps) {
+            widgetDraw[i] = widgets[i].rect;
+            continue;
+        }
+        motion::Spring2& sp = widgetPos[i];
+        sp.configure(3.0, motion::kPlayful.zeta);
+        const Rect target = widgets[i].rect;
+        const motion::Vec2 tgt{double(target.x), double(target.y)};
+        if (int(i) == dragWidget && !widgetResizing) {
+            sp.setValue(tgt);
+            sp.setVelocity(motion::Vec2{});
+        } else {
+            sp.step(tgt, dt);
+            if (sp.settled(tgt, 0.4)) {
+                sp.setValue(tgt);
+                sp.setVelocity(motion::Vec2{});
+            }
+        }
+        const motion::Vec2 v = sp.value();
+        const Rect next{int(std::lround(v.x)), int(std::lround(v.y)), target.w, target.h};
+        if (widgetDraw[i] != next) {
+            widgetDraw[i] = next;
+            dirty = true;
+        }
+    }
 }
 
 void Manager::updateWidgetDrag(int x, int y) {
@@ -703,42 +811,28 @@ void Manager::updateWidgetDrag(int x, int y) {
     // the card stays on the home screen it was picked up from and the icons on
     // that page reflow around it as it moves.
     if (!widgetResizing) {
-        // The card follows the pointer exactly, clamped to the screen: it may
-        // pass over another card or over icons without shoving either aside.
-        w.rect.x = std::clamp(x - widgetGrab.x, 0, std::max(0, screenW - w.rect.w));
-        w.rect.y = std::clamp(y - widgetGrab.y, 0, std::max(0, bottom - w.rect.h));
-        // With no-overlap on, a card is not allowed to sit on another card: the
-        // wanted spot is kept when it is clear, and otherwise the nearest spot
-        // that is gets used, so the card slides around its neighbour under the
-        // pointer instead of stacking on it. The icons reflow around the result.
-        if (desktopNoOverlap) {
+        const int nx = std::clamp(x - widgetGrab.x, 0, std::max(0, screenW - w.rect.w));
+        const int ny = std::clamp(y - widgetGrab.y, 0, std::max(0, bottom - w.rect.h));
+        if (!tabletMode && desktopNoOverlap) {
+            // Desktop: the card follows the pointer and the other cards part
+            // around it, then glide back with the icon-grid spring.
+            w.rect.x = nx;
+            w.rect.y = ny;
+            reflowDesktopWidgets(dragWidget);
+        } else {
             const int page = tabletMode ? tabletHomePage : 0;
-            if (cardHitsAny(w.rect, widgets, dragWidget, page)) {
-                const int step = 24;
-                const int maxX = std::max(0, screenW - w.rect.w);
-                const int maxY = std::max(0, bottom - w.rect.h);
-                bool found = false;
-                for (int ring = 1; ring <= 80 && !found; ++ring) {
-                    for (int dy = -ring; dy <= ring && !found; ++dy) {
-                        for (int dx = -ring; dx <= ring; ++dx) {
-                            if (std::abs(dx) != ring && std::abs(dy) != ring) continue;
-                            const Rect cand{std::clamp(w.rect.x + dx * step, 0, maxX),
-                                            std::clamp(w.rect.y + dy * step, 0, maxY),
-                                            w.rect.w, w.rect.h};
-                            if (!cardHitsAny(cand, widgets, dragWidget, page)) {
-                                w.rect.x = cand.x;
-                                w.rect.y = cand.y;
-                                found = true;
-                                break;
-                            }
-                        }
-                    }
-                }
+            const Rect wanted{nx, ny, w.rect.w, w.rect.h};
+            const bool alreadyOverlapping = cardHitsAny(w.rect, widgets, dragWidget, page);
+            if (!desktopNoOverlap || alreadyOverlapping ||
+                !cardHitsAny(wanted, widgets, dragWidget, page)) {
+                w.rect.x = nx;
+                w.rect.y = ny;
             }
         }
     } else {
         w.rect.w = std::clamp(x - w.rect.x, metrics::kWidgetMin, std::max(metrics::kWidgetMin, screenW - w.rect.x));
         w.rect.h = std::clamp(y - w.rect.y, metrics::kWidgetMin, std::max(metrics::kWidgetMin, bottom - w.rect.y));
+        if (!tabletMode && desktopNoOverlap) reflowDesktopWidgets(dragWidget);
     }
     // The grid no longer depends on where the cards are, so a moving card leaves
     // the icons (and the other cards) exactly where they were. The tablet's home
@@ -762,6 +856,7 @@ void Manager::endWidgetDrag() {
         widgets[size_t(dragWidget)].page = 0;
     dragWidget = -1;
     widgetResizing = false;
+    widgetDragBase.clear();
     tabletDragEdge = 0;
     ungrabPointer();
     if (tabletMode) layoutTabletHome();
@@ -779,7 +874,11 @@ void Manager::endWidgetDrag() {
 
 void Manager::drawWidgets() {
     for (size_t i = 0; i < widgets.size(); ++i) {
-        const Widget& w = widgets[i];
+        Widget w = widgets[i];
+        // Desktop cards glide on the same reflow spring as the icon grid while
+        // another card is dragged. Smart Apps keeps its own panel spring.
+        if (!tabletMode && w.kind != WidgetKind::SmartApps && i < widgetDraw.size())
+            w.rect = widgetDraw[i];
         // Each card is shown on its own page only, which is what keeps a page of
         // icons free of the cards that belong to the next one over. The card being
         // dragged stays drawn whichever page it has reached, or carrying it to the
@@ -789,8 +888,14 @@ void Manager::drawWidgets() {
         const bool hot = int(i) == hoverWidget || dragging;
         // The hover wash fades in, and stays lit while the card is being dragged.
         const double hv = dragging ? 1.0 : (i < widgetHover.size() ? widgetHover[i] : 0.0);
-        const float radius = std::min(float(metrics::kWidgetRadius),
-                                      std::min(w.rect.w, w.rect.h) * 0.28f);
+        float radius = std::min(float(metrics::kWidgetRadius),
+                                std::min(w.rect.w, w.rect.h) * 0.28f);
+        // A non-glass Smart Apps card uses its own, tighter corner radius. Match
+        // it here too so the hover wash under the translucent panel cannot show
+        // as round corner blobs on a short (one-row) card.
+        if (w.kind == WidgetKind::SmartApps && !liquidGlass) {
+            radius = std::clamp(std::min(w.rect.w, w.rect.h) * 0.13f, 2.f, 26.f);
+        }
         // An iOS 18 widget is a full-colour panel, not glass: a vivid two-stop
         // gradient with crisp white content sitting on it. The clock wears a fixed
         // blue-violet; the battery panel takes the colour of its reading, so the
@@ -821,7 +926,11 @@ void Manager::drawWidgets() {
         // background it is meant not to have. It stays draggable and resizable; the
         // corner grip is what shows when it is hot.
         const bool bare = w.kind == WidgetKind::DigitalClock;
-        if (!bare) {
+        // A non-glass Smart Apps card paints its own translucent acrylic surface,
+        // so it must not get the solid coloured widget panel underneath: that would
+        // hide the wallpaper and make the card opaque. Other widgets keep theirs.
+        const bool ownPanel = w.kind == WidgetKind::SmartApps && !liquidGlass;
+        if (!bare && !ownPanel) {
             if (liquidGlass) {
                 // Literal FS_GLASS. The widget's own colour is disabled here:
                 // the glass shows the wallpaper, not a tinted panel.

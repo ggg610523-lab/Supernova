@@ -49,6 +49,38 @@ int xErrorHandler(Display* dpy, XErrorEvent* ev) {
 
 Manager::~Manager() { shutdown(); }
 
+void Manager::openWallpaperSwitcher(const std::string& focusPath) {
+    if (tabletMode) return;
+    // The lock surface stays up underneath; drop the press it was tracking so
+    // the hold does not later read as a tap that raises the passcode sheet.
+    if (lockScreen && lockScreen->active()) lockScreen->cancelPointerPress();
+    closeOverlays();
+    desktopLongPressArmed = false;
+    desktopLongPressFired = false;
+    wallpaperSwitcher.open(screenW, screenH, focusPath);
+    grabPointer();
+    XGrabKeyboard(dpy, root, False, GrabModeAsync, GrabModeAsync, CurrentTime);
+    dirty = true;
+}
+
+void Manager::updateDesktopLongPress() {
+    if (!desktopLongPressArmed || desktopLongPressFired || tabletMode) return;
+    if (wallpaperSwitcher.active()) {
+        desktopLongPressArmed = false;
+        return;
+    }
+    if (nowMs() - desktopLongPressAt < 520.0) return;
+    const int dx = pointerX - desktopLongPressPos.x;
+    const int dy = pointerY - desktopLongPressPos.y;
+    if (dx * dx + dy * dy > 10 * 10) {
+        desktopLongPressArmed = false;
+        return;
+    }
+    desktopLongPressFired = true;
+    desktopLongPressArmed = false;
+    openWallpaperSwitcher();
+}
+
 void Manager::shutdown() {
     if (!dpy) return;
     ungrabPointer();
@@ -225,6 +257,7 @@ bool Manager::grabKeys(std::string* error) {
         {XK_1, Mod4Mask}, {XK_2, Mod4Mask}, {XK_3, Mod4Mask}, {XK_4, Mod4Mask},
         {XK_5, Mod4Mask}, {XK_6, Mod4Mask}, {XK_7, Mod4Mask}, {XK_8, Mod4Mask},
         {XK_9, Mod4Mask},
+        {XK_w, ControlMask | Mod1Mask},
     };
     // CapsLock and NumLock change the modifier state, so every binding is
     // grabbed with all four lock combinations.
@@ -320,7 +353,7 @@ int Manager::run(const Options& options) {
     // The digital clock's display face, the same web-fetched Roboto as the UI font
     // opened at its heaviest cut. A miss is not fatal: displayText() falls back
     // to the UI font, so the clock still tells the time.
-    clockText.initFromFile(assetDir + "/fonts/Roboto.ttf");
+    clockText.initFromFile(assetDir + "/fonts/Inter.ttf");
 
     lockScreen = std::make_unique<LockScreen>();
     lockScreen->init(assetDir, options.noAuth);
@@ -358,6 +391,8 @@ int Manager::run(const Options& options) {
     desktopNoOverlap = loadDesktopNoOverlap();
     liquidGlass = loadLiquidGlass();
     glass = loadGlassSettings();
+    wallpaperSwitcher.init(assetDir);
+    wallpaperSwitcher.preload(comp);
     layoutDesktopIcons();
     initWidgets();
     // Widgets claim desktop cells; lay the grid out again after their saved
@@ -376,6 +411,7 @@ int Manager::run(const Options& options) {
     if (const char* v = std::getenv("WIN11WM_TABLET")) {
         if (v[0] == '1') bootTablet = true;
     }
+    if (!bootTablet) bootTablet = loadTabletMode();
     if (bootTablet) {
         tabletMode = true;
         tabletAnim = 1.0;
@@ -463,6 +499,30 @@ void Manager::loop() {
         checkWidgetDropRequest();
 
         tickAnimations(nowMs());
+
+        // Wallpaper switcher: apply a selection or notice an external picker
+        // result. Done after tick so the sheet's own fade has advanced.
+        {
+            std::string picked;
+            if (wallpaperSwitcher.takeApply(&picked)) {
+                std::string err;
+                if (!applyWallpaper(comp, picked, &err) && !err.empty())
+                    log("wallpaper: %s", err.c_str());
+                dirty = true;
+            } else if (wallpaperSwitcher.takeReopen()) {
+                wallpaperSwitcher.open(screenW, screenH);
+                grabPointer();
+                XGrabKeyboard(dpy, root, False, GrabModeAsync, GrabModeAsync, CurrentTime);
+                dirty = true;
+            }
+            if (wallpaperSwitcher.tick(nowMs(), comp, screenW, screenH)) dirty = true;
+            if (wallpaperSwitcher.active()) dirty = true;
+            if (!wallpaperSwitcher.captured()) {
+                XUngrabKeyboard(dpy, CurrentTime);
+                ungrabPointer();
+            }
+            updateDesktopLongPress();
+        }
         if (opts->frames > 0) dirty = true;  // self test: render every iteration
 
         if (dirty) {
@@ -529,7 +589,8 @@ void Manager::loop() {
         // A press on the home screen is waiting to turn into a long press, and the
         // hold is judged on a timer, so the loop has to wake often enough for it to
         // land on time instead of a whole poll interval late.
-        if (tabletPressAt != 0) timeout = 16;
+        if (tabletPressAt != 0 || desktopLongPressArmed || wallpaperSwitcher.active())
+            timeout = 16;
         poll(p, nfds, timeout);
         if (opts->stats) dirty = true;
     }
@@ -550,6 +611,8 @@ void Manager::reloadSettingsFromDisk() {
     desktopNoOverlap = loadDesktopNoOverlap();
     liquidGlass = loadLiquidGlass();
     glass = loadGlassSettings();
+    const bool wantTablet = loadTabletMode();
+    if (wantTablet != tabletMode && !modeSwitching) setTabletMode(wantTablet);
     layoutDesktopIcons();
     if (settingsOpen || (settingsClient && settingsClient->internalSettings))
         layoutSettings();
@@ -769,6 +832,9 @@ void Manager::tickAnimations(double now) {
     // Desktop icons: glide toward the cells the grid wants whenever a widget has
     // reflowed the layout (added, removed, dragged or resized).
     animateDesktopIconReflow(dtMs);
+    // Desktop widgets: part around a dragged card and settle back with the same
+    // spring profile as the icon grid.
+    animateWidgetReflow(dtMs);
 
     // Tablet home icons: the same reflow, so an icon carried across the grid
     // makes its neighbours part and settle rather than snapping around it.
@@ -1427,7 +1493,8 @@ bool Manager::overlayOpen() const {
     // must not light up under the pointer or offer resize edges, any more than the
     // wallpaper does behind the Control Centre.
     return startOpen || taskViewOpen || altTabOpen || contextOpen || ccOpen || settingsOpen ||
-           tabletSwitcher || confirmDeleteOpen || desktopRenameItem >= 0;
+           tabletSwitcher || confirmDeleteOpen || desktopRenameItem >= 0 ||
+           wallpaperSwitcher.captured();
 }
 
 bool Manager::pointInOverlaySurface(int x, int y) const {
@@ -1437,6 +1504,7 @@ bool Manager::pointInOverlaySurface(int x, int y) const {
     if (contextOpen && contextRect.contains(x, y)) return true;
     if (ccOpen && ccRect.inflated(12).contains(x, y)) return true;
     if (settingsOpen && settingsPanel.contains(x, y)) return true;
+    if (wallpaperSwitcher.active()) return true;
     return false;
 }
 

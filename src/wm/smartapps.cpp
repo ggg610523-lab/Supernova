@@ -80,7 +80,7 @@ SmartGrid smartGridIn(const Widget& w, const Rect& rect) {
     // The icons fill their cells: a folder should read as a dense grid of apps,
     // not a few small glyphs floating in glass. The ceiling keeps a single app in
     // a big card from becoming a billboard.
-    g.icon = std::clamp(std::min(cellW - 8, cellH - labelH - 6), 18, 88);
+    g.icon = std::clamp(std::min(cellW - 8, cellH - labelH - 6), 6, 88);
     return g;
 }
 
@@ -102,7 +102,7 @@ Rect smartIconRect(const SmartGrid& g, int slot) {
 
 Rect smartBadgeRect(const SmartGrid& g, int slot) {
     const Rect icon = smartIconRect(g, slot);
-    const int b = std::clamp(g.icon / 3, 14, 18);
+    const int b = std::clamp(g.icon / 3, 6, 18);
     return Rect{icon.x - b / 3, icon.y - b / 3, b, b};
 }
 
@@ -174,25 +174,31 @@ void Manager::drawSmartApps(const Widget& w, int index) {
     const float radius = liquidGlass
                              ? std::min(float(metrics::kWidgetRadius),
                                         std::min(rect.w, rect.h) * 0.28f)
-                             : std::clamp(std::min(rect.w, rect.h) * 0.13f, 12.f, 26.f);
+                             : std::clamp(std::min(rect.w, rect.h) * 0.13f, 2.f, 26.f);
     const bool editing = smartEdit == index;
     const bool carried = dragWidget == index;
     const double now = nowMs();
 
-    // A soft shadow, so the sheet reads as sitting on the wallpaper rather than
-    // being painted into it. Two rounded layers stand in for a real blur; a small
-    // card does not need more.
-    for (int k = 2; k >= 1; --k) {
-        const int spread = 2 + 4 * k;
-        comp.drawRect(Rect{rect.x - spread, rect.y - spread + 2 + k, rect.w + 2 * spread,
-                           rect.h + 2 * spread},
-                      radius + float(spread), theme::kShadow, 0.05f);
-    }
-    if (!liquidGlass) {
+    if (liquidGlass) {
+        // Liquid-glass cards keep their original shadow layers; the shader adds
+        // the actual refraction and highlight on top.
+        for (int k = 2; k >= 1; --k) {
+            const int spread = 2 + 4 * k;
+            comp.drawRect(Rect{rect.x - spread, rect.y - spread + 2 + k, rect.w + 2 * spread,
+                               rect.h + 2 * spread},
+                          radius + float(spread), theme::kShadow, 0.05f);
+        }
+    } else {
+        // Non-glass cards: one quiet tight shadow instead of stacked rounded
+        // layers, so no circular blobs stick out at the corners.
+        comp.drawRect(Rect{rect.x - 2, rect.y + 1, rect.w + 4, rect.h + 5}, radius + 2.f,
+                      theme::kShadow, 0.07f);
+        // A light tint and lower opacity keep the blurred wallpaper visible
+        // behind the panel instead of reading as a flat solid colour.
         comp.drawAcrylic(rect, radius, smartLight() ? theme::kSmartGlassLight : theme::kSmartGlassDark,
-                         smartLight() ? 0.90f : 0.84f,
+                         smartLight() ? 0.44f : 0.48f,
                          smartLight() ? theme::kSmartBorderLight : theme::kSmartBorderDark,
-                         carried ? 0.98f : 0.94f, smartLight() ? 1.15f : 1.35f);
+                         carried ? 0.82f : 0.76f, smartLight() ? 1.10f : 1.20f);
     }
 
     const int hoverSlot =
@@ -324,6 +330,11 @@ void Manager::beginSmartPress(int index, int x, int y, bool resize) {
     Widget& w = widgets[index];
     dragWidget = index;
     widgetResizing = resize;
+    if (!tabletMode) {
+        widgetDragBase.clear();
+        widgetDragBase.reserve(widgets.size());
+        for (const Widget& o : widgets) widgetDragBase.push_back(o.rect);
+    }
     widgetGrab = Point{x - w.rect.x, y - w.rect.y};
     hoverWidget = index;
 
@@ -521,6 +532,7 @@ void Manager::smartAppsRelease() {
     smartDragMoving = false;
     dragWidget = -1;
     widgetResizing = false;
+    widgetDragBase.clear();
     tabletDragEdge = 0;
     ungrabPointer();
     layoutDesktopIcons();

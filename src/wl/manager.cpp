@@ -1535,7 +1535,7 @@ int Manager::run(const Options& options) {
     log("assets: %s", assetDir.c_str());
     icons.init(assetDir + "/icons", assetDir + "/icons-hatter");
     text.init(assetDir + "/fonts");
-    clockText.initFromFile(assetDir + "/fonts/Roboto.ttf");
+    clockText.initFromFile(assetDir + "/fonts/Inter.ttf");
 
     lockScreen = std::make_unique<LockScreen>();
     lockScreen->init(assetDir, options.noAuth);
@@ -1567,6 +1567,8 @@ int Manager::run(const Options& options) {
     desktopNoOverlap = loadDesktopNoOverlap();
     liquidGlass = loadLiquidGlass();
     glass = loadGlassSettings();
+    wallpaperSwitcher.init(assetDir);
+    wallpaperSwitcher.preload(comp);
     layoutDesktopIcons();
     initWidgets();
     // Widgets occupy desktop cells, so the grid must be laid out again once
@@ -1728,6 +1730,36 @@ int Manager::run(const Options& options) {
     return 0;
 }
 
+void Manager::openWallpaperSwitcher(const std::string& focusPath) {
+    if (tabletMode) return;
+    if (lockScreen && lockScreen->active()) lockScreen->cancelPointerPress();
+    closeOverlays();
+    desktopLongPressArmed = false;
+    desktopLongPressFired = false;
+    wallpaperSwitcher.open(screenW, screenH, focusPath);
+    setPointerFocus(nullptr, 0.0, 0.0);
+    dirty = true;
+    requestFrame();
+}
+
+void Manager::updateDesktopLongPress() {
+    if (!desktopLongPressArmed || desktopLongPressFired || tabletMode) return;
+    if (wallpaperSwitcher.active()) {
+        desktopLongPressArmed = false;
+        return;
+    }
+    if (nowMs() - desktopLongPressAt < 520.0) return;
+    const int dx = pointerX - desktopLongPressPos.x;
+    const int dy = pointerY - desktopLongPressPos.y;
+    if (dx * dx + dy * dy > 10 * 10) {
+        desktopLongPressArmed = false;
+        return;
+    }
+    desktopLongPressFired = true;
+    desktopLongPressArmed = false;
+    openWallpaperSwitcher();
+}
+
 void Manager::reloadSettingsFromDisk() {
     theme::applyMode(loadThemeMode());
     const i18n::Lang lang = i18n::loadFromDisk();
@@ -1743,6 +1775,8 @@ void Manager::reloadSettingsFromDisk() {
     desktopNoOverlap = loadDesktopNoOverlap();
     liquidGlass = loadLiquidGlass();
     glass = loadGlassSettings();
+    const bool wantTablet = loadTabletMode();
+    if (wantTablet != tabletMode && !modeSwitching) setTabletMode(wantTablet);
     layoutDesktopIcons();
     if (settingsOpen || (settingsClient && settingsClient->internalSettings))
         layoutSettings();
@@ -1784,6 +1818,24 @@ bool Manager::tickAnimations(double now) {
     // The Smart Apps folder keeps its own clock: the dwell that opens edit mode,
     // the board's jiggle and the springs that glide a resize.
     tickSmartApps(now, dtMs);
+
+    // Wallpaper switcher: apply a chosen face or notice an external picker
+    // result, and keep its animation running while it is up.
+    {
+        std::string picked;
+        if (wallpaperSwitcher.takeApply(&picked)) {
+            std::string err;
+            if (!applyWallpaper(comp, picked, &err) && !err.empty())
+                log("wallpaper: %s", err.c_str());
+            dirty = true;
+        } else if (wallpaperSwitcher.takeReopen()) {
+            wallpaperSwitcher.open(screenW, screenH);
+            dirty = true;
+        }
+        if (wallpaperSwitcher.tick(now, comp, screenW, screenH)) dirty = true;
+        if (wallpaperSwitcher.active()) dirty = true;
+        updateDesktopLongPress();
+    }
 
     // The open folder eases in and out, and the sheet is laid out as it moves so
     // its cells are always where they are painted.
@@ -1957,6 +2009,9 @@ bool Manager::tickAnimations(double now) {
     // Desktop icons: glide toward the cells the grid wants whenever a widget has
     // reflowed the layout (added, removed, dragged or resized).
     animateDesktopIconReflow(dtMs);
+    // Desktop widgets: part around a dragged card and settle back with the same
+    // spring profile as the icon grid.
+    animateWidgetReflow(dtMs);
 
     // Tablet home icons: the same reflow, so an icon carried across the grid
     // makes its neighbours part and settle rather than snapping around it.
@@ -1985,6 +2040,9 @@ bool Manager::tickAnimations(double now) {
 // loop's timer. Nothing here advances an animation; each block that finds a
 // new reading marks the shell dirty, and the caller asks for a frame.
 void Manager::pollTimers(double now) {
+    // A widget dropped from the gallery arrives through the config mailbox;
+    // poll it here as well so a drop wakes an otherwise idle shell.
+    checkWidgetDropRequest();
     // DBus notifications: dispatch and advance the banner deck between frames so
     // an idle shell still wakes the moment a Notify() lands.
     if (notifications.poll(now)) dirty = true;
@@ -2005,6 +2063,7 @@ void Manager::pollTimers(double now) {
 
     // The home screen's long press is a timer, not an event.
     if (tabletAnim > 0.5) updateTabletLongPress();
+    updateDesktopLongPress();
 
     // iPhone X home bar: a swipe that pauses on the way up opens the app
     // switcher. No motion event reports the pause (the finger is not moving).
@@ -2570,7 +2629,8 @@ bool Manager::overlayOpen() const {
     // must not light up under the pointer or offer resize edges, any more than the
     // wallpaper does behind the Control Centre.
     return startOpen || taskViewOpen || altTabOpen || contextOpen || ccOpen || settingsOpen ||
-           tabletSwitcher || confirmDeleteOpen || desktopRenameItem >= 0;
+           tabletSwitcher || confirmDeleteOpen || desktopRenameItem >= 0 ||
+           wallpaperSwitcher.captured();
 }
 
 bool Manager::pointInOverlaySurface(int x, int y) const {
@@ -2580,6 +2640,7 @@ bool Manager::pointInOverlaySurface(int x, int y) const {
     if (contextOpen && contextRect.contains(x, y)) return true;
     if (ccOpen && ccRect.inflated(12).contains(x, y)) return true;
     if (settingsOpen && settingsPanel.contains(x, y)) return true;
+    if (wallpaperSwitcher.active()) return true;
     return false;
 }
 

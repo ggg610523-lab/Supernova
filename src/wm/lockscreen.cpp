@@ -470,6 +470,13 @@ bool LockScreen::takeControlCentreRequest() {
     return want;
 }
 
+bool LockScreen::wallpaperLongPressAllowed() const {
+    return impl_->active && !impl_->closing && !impl_->credentialSheet &&
+           !impl_->powerMenu;
+}
+
+void LockScreen::cancelPointerPress() { impl_->pointerDown = false; }
+
 bool LockScreen::controllerNav(int dx, int dy, bool activate, bool back) {
     if (!impl_->active || impl_->closing) return false;
     if (!impl_->credentialSheet) {

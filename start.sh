@@ -22,6 +22,7 @@ FULLSCREEN=0
 OUTPUT_NAME=""
 BUILD=auto
 CLIENT=""
+OPEN_SETTINGS=0
 WM_ARGS=()
 WAIT_FOR_WM=1
 
@@ -38,6 +39,7 @@ Options:
   -o, --output NAME    output to use for fullscreen
       --host DISPLAY   host display to nest inside (default: \$DISPLAY)
       --client CMD     run CMD inside the new session once the WM is up
+      --settings       open the Supernova Settings app inside the new session
       --build          rebuild win11wm before starting
       --no-build       never rebuild
   -w, --no-wait        start the WM without waiting for it to take the screen
@@ -57,6 +59,7 @@ while (($#)); do
         -o | --output)    OUTPUT_NAME="${2:-}"; shift 2 ;;
         --host)           HOST_DISPLAY="${2:-}"; shift 2 ;;
         --client)         CLIENT="${2:-}"; shift 2 ;;
+        --settings)       OPEN_SETTINGS=1; shift ;;
         --build)          BUILD=yes; shift ;;
         --no-build)       BUILD=no; shift ;;
         -w | --no-wait)   WAIT_FOR_WM=0; shift ;;
@@ -200,8 +203,9 @@ nestsize() { DISPLAY=":$DISPLAY_NUM" xdpyinfo 2>/dev/null |
 # $WAYLAND_DISPLAY first and the app would open on the host desktop instead of
 # in here. Xwayland itself keeps the variable -- it needs it to reach the host
 # compositor -- so only the WM (and everything it spawns) is scrubbed.
-env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE \
-    DISPLAY=":$DISPLAY_NUM" WIN11WM_ASSETS="$ASSETS" "$WM_BIN" "${WM_ARGS[@]}" &
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u XDG_SESSION_TYPE \
+    DISPLAY=":$DISPLAY_NUM" SDL_VIDEODRIVER=x11 SDL_VIDEO_DRIVER=x11 \
+    WIN11WM_ASSETS="$ASSETS" "$WM_BIN" "${WM_ARGS[@]}" &
 WM_PID=$!
 
 if ((WAIT_FOR_WM)); then
@@ -222,10 +226,21 @@ else
     printf 'mode: window %s (Ctrl-C to stop)\n' "$SIZE"
 fi
 
+if ((OPEN_SETTINGS)) && [[ -z "$CLIENT" ]]; then
+    if [[ -x "$ROOT/build/supernova-settings" ]]; then
+        CLIENT="$ROOT/build/supernova-settings supernova"
+    else
+        printf '%s\n' "${0##*/}: supernova-settings is not built; skipping --settings" >&2
+    fi
+fi
+
 if [[ -n "$CLIENT" ]]; then
     sleep 1
     # Same scrub as the WM: --client apps are X11 clients of this server too.
-    env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE DISPLAY=":$DISPLAY_NUM" \
+    # Force SDL to X11 so Mayonnaise apps do not fall back to the host Wayland
+    # session through libwayland's default wayland-0 socket.
+    env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u XDG_SESSION_TYPE \
+        DISPLAY=":$DISPLAY_NUM" SDL_VIDEODRIVER=x11 SDL_VIDEO_DRIVER=x11 \
         setsid bash -c "$CLIENT" >/dev/null 2>&1 &
 fi
 

@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG -Wl,--dependency-file=CMakeFiles/notify-test.dir/link.d "CMakeFiles/notify-test.dir/main.cpp.o" -o notify-test  ../../mayonnaise/src/libmayonnaise.a ../../mayonnaise/third_party/libmayonnaise_glad.a /usr/lib64/libSDL3.so.0.2.4 /usr/lib64/libfreetype.so /usr/lib64/libGLX.so /usr/lib64/libOpenGL.so -ldl /usr/lib64/libdbus-1.so

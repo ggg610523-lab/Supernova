@@ -245,6 +245,16 @@ if(SUPERNOVA_BUILD_WIDGET_GALLERY AND TARGET mayonnaise::mayonnaise)
   add_subdirectory(apps/widget_gallery)
 endif()
 
+# The shell launches these companion apps beside itself; building the Wayland
+# shell target also builds them so a clean target build has them available.
+if(TARGET win11wm-wl)
+  foreach(companion widget-gallery explorer supernova-settings notify-test)
+    if(TARGET ${companion})
+      add_dependencies(win11wm-wl ${companion})
+    endif()
+  endforeach()
+endif()
+
 # ---------------------------------------------------------------------------
 # Notification Tester -- the small app that posts a real freedesktop
 # notification, so the shell's iOS banner can be exercised on demand.

@@ -14,16 +14,17 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace wm {
 namespace {
 
-// First family fontconfig can actually resolve wins. An installed Roboto
-// (bundled or system wide) is preferred; otherwise these humanist sans faces
-// keep the Windows 11 proportions.
+// First family fontconfig can actually resolve wins. Inter (bundled or system
+// wide) is preferred; otherwise these humanist sans faces keep the Windows 11
+// proportions.
 const char* const kFamilies[] = {
-    "Roboto", "Segoe UI Variable Display", "Segoe UI", "Noto Sans", "DejaVu Sans",
+    "Inter", "Segoe UI Variable Display", "Segoe UI", "Noto Sans", "DejaVu Sans",
     "Adwaita Sans", "Liberation Sans", "FreeSans", "sans-serif",
 };
 
@@ -38,10 +39,12 @@ constexpr int kLoadFlags = FT_LOAD_DEFAULT | FT_LOAD_FORCE_AUTOHINT;
 constexpr int kRenderFlags = FT_LOAD_RENDER | FT_LOAD_FORCE_AUTOHINT | FT_LOAD_TARGET_NORMAL;
 
 int weightToFc(Weight w) {
+    // SemiBold (600) is the shell's system default, matching the bundled Inter
+    // variable face loaded for the Regular and Medium slots.
     switch (w) {
         case Weight::Bold: return FC_WEIGHT_BOLD;
-        case Weight::Medium: return FC_WEIGHT_DEMIBOLD;
-        default: return FC_WEIGHT_REGULAR;
+        case Weight::Medium:
+        default: return FC_WEIGHT_SEMIBOLD;
     }
 }
 
@@ -122,15 +125,15 @@ uint32_t nextCodepoint(const std::string& s, size_t* i) {
 }
 
 // ---------------------------------------------------------------------------
-// Bundled font: Roboto, a variable font. One file gives us Regular / Medium /
-// Bold by moving the wght axis, which is exactly the three weights the Fluent
-// shell uses, and it keeps the assets to a single file.
+// Bundled font: Inter, a variable font. One file drives the wght and opsz axes,
+// so the whole shell is set in Inter's SemiBold cut by default and Bold for
+// headings.
 // ---------------------------------------------------------------------------
 bool loadVariableFont(FT_Library lib, const std::string& path, void* faces[3],
                       bool hasOpsz[3], double opszMin[3], double opszMax[3]) {
-    // Regular / SemiBold / Bold: the three cuts Fluent uses for body text,
-    // buttons and headings. 500 is too close to Regular at caption sizes.
-    const int weights[3] = {400, 600, 700};
+    // SemiBold is the system default for the Regular and Medium slots; Bold
+    // keeps headings and emphasis distinct.
+    const int weights[3] = {600, 600, 700};
     for (int i = 0; i < 3; ++i) {
         FT_Face face = nullptr;
         if (FT_New_Face(lib, path.c_str(), 0, &face) != 0 || !face) return false;
@@ -176,11 +179,11 @@ bool loadVariableFont(FT_Library lib, const std::string& path, void* faces[3],
     return true;
 }
 
-// The bundled face opened as an ordinary static font. Roboto ships as a
+// The bundled face opened as an ordinary static font. Inter ships as a
 // variable font upstream, but a plain build of the same face carries no fvar
 // table, and then loadVariableFont() above cannot drive a wght axis at all. In
 // that case open the one file once per weight so the whole shell still renders in
-// Roboto (Bold is synthesized from it -- see faceFor()).
+// Inter (Bold is synthesized from it -- see faceFor()).
 bool loadBundledStatic(FT_Library lib, const std::string& path, void* faces[3]) {
     for (int i = 0; i < 3; ++i) {
         FT_Face face = nullptr;
@@ -193,7 +196,7 @@ bool loadBundledStatic(FT_Library lib, const std::string& path, void* faces[3]) 
 // Static per-weight instances shipped next to the variable font; used when the
 // FreeType we link against cannot set variation coordinates.
 bool loadStaticFont(FT_Library lib, const std::string& dir, void* faces[3]) {
-    static const char* files[3] = {"Roboto-Regular.ttf", "Roboto-Medium.ttf", "Roboto-Bold.ttf"};
+    static const char* files[3] = {"Inter-SemiBold.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf"};
     for (int i = 0; i < 3; ++i) {
         FT_Face face = nullptr;
         if (FT_New_Face(lib, (dir + "/" + files[i]).c_str(), 0, &face) != 0 || !face) return false;
@@ -232,16 +235,17 @@ bool Text::init(const std::string& fontDir) {
     // faces_[0] = Regular, [1] = Medium, [2] = Bold. Medium and Bold are
     // optional: faceFor() falls back to Regular when a file is missing.
 
-    // 1. The bundled Roboto variable font.
+    // 1. The bundled Inter variable font.
     if (!fontDir.empty()) {
-        const std::string variable = fontDir + "/Roboto.ttf";
+        std::string variable = fontDir + "/Inter.ttf";
+        if (access(variable.c_str(), R_OK) != 0) variable = fontDir + "/InterVariable.ttf";
         if (loadVariableFont(lib, variable, faces_, hasOpsz_, opszMin_, opszMax_)) {
-            family_ = "Roboto";
+            family_ = "Inter";
             bundled_ = true;
             for (int i = 0; i < 3; ++i) facePx_[i] = 0;
             ready_ = true;
             loadFallback(lib);
-            log("font: Roboto (variable, bundled)");
+            log("font: Inter SemiBold (variable, bundled)");
             if (fallbackFaces_[0]) log("font: CJK fallback \"%s\"", fallbackFamily_.c_str());
             return true;
         }
@@ -250,24 +254,24 @@ bool Text::init(const std::string& fontDir) {
         // silently fell through to fontconfig and rendered in whatever face that
         // resolved to.
         if (loadBundledStatic(lib, variable, faces_)) {
-            family_ = "Roboto";
+            family_ = "Inter";
             bundled_ = true;
             synthBold_ = true;
             for (int i = 0; i < 3; ++i) facePx_[i] = 0;
             ready_ = true;
             loadFallback(lib);
-            log("font: Roboto (static, bundled; bold synthesized)");
+            log("font: Inter (static, bundled; bold synthesized)");
             if (fallbackFaces_[0]) log("font: CJK fallback \"%s\"", fallbackFamily_.c_str());
             return true;
         }
         // 2. Static per-weight instances from the same family.
         if (loadStaticFont(lib, fontDir, faces_)) {
-            family_ = "Roboto";
+            family_ = "Inter";
             bundled_ = true;
             for (int i = 0; i < 3; ++i) facePx_[i] = 0;
             ready_ = true;
             loadFallback(lib);
-            log("font: Roboto (static instances, bundled)");
+            log("font: Inter (static instances, bundled)");
             if (fallbackFaces_[0]) log("font: CJK fallback \"%s\"", fallbackFamily_.c_str());
             return true;
         }
@@ -275,7 +279,7 @@ bool Text::init(const std::string& fontDir) {
             fontDir.c_str());
     }
 
-    // 3. fontconfig. An installed Roboto is preferred; otherwise the first
+    // 3. fontconfig. An installed Inter is preferred; otherwise the first
     // family that resolves wins. On Linux "Segoe UI" is normally absent, so we
     // degrade through humanist sans faces whose metrics are close enough to keep
     // the Windows 11 proportions.
@@ -311,7 +315,7 @@ bool Text::init(const std::string& fontDir) {
 bool Text::loadFallback(void* lib) {
     FT_Library ft = static_cast<FT_Library>(lib);
     if (!ft) return false;
-    const int weights[3] = {FC_WEIGHT_REGULAR, FC_WEIGHT_DEMIBOLD, FC_WEIGHT_BOLD};
+    const int weights[3] = {FC_WEIGHT_SEMIBOLD, FC_WEIGHT_SEMIBOLD, FC_WEIGHT_BOLD};
     for (int i = 0; i < 3; ++i) {
         // fontconfig can return a family without Han coverage; reject it rather
         // than claiming a fallback that still draws tofu. U+8BBE 设 is a common
@@ -328,12 +332,9 @@ bool Text::loadFallback(void* lib) {
         std::string file;
         int index = 0;
         FT_Face face = nullptr;
-        // Roboto has no Han glyphs of its own, but community "Roboto CJK" builds
-        // merge Noto's Chinese into it under the Roboto name. Try those first so
-        // such a variant is used for Han while the bundled Roboto keeps Latin;
-        // then the official Roboto companion (Noto Sans SC / Noto Sans CJK SC),
-        // then the other common Chinese families. Every candidate is validated
-        // for Han coverage below, so a plain Latin Roboto is skipped.
+        // Inter has no Han glyphs of its own. Try any Inter CJK build first, then
+        // the common Chinese families; every candidate is validated for Han
+        // coverage below, so a plain Latin Inter is skipped.
         for (const char* family : {"Roboto SC", "Roboto CJK SC", "Roboto CJK", "Roboto",
                                    "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC",
                                    "Source Han Sans CN", "WenQuanYi Zen Hei",
@@ -384,10 +385,9 @@ bool Text::initFromFile(const std::string& path) {
             shutdown();
             return false;
         }
-        // The display face is the same variable Roboto as the UI font: use its
-        // Semibold cut so the clock has presence without turning into a black
-        // slab. Pushing wght to the file's 900 maximum was much heavier than the
-        // Fluent widget clock.
+        // The display face is the same variable Inter as the UI font: use its
+        // SemiBold cut so the clock has presence without turning into a black
+        // slab.
         FT_MM_Var* mm = nullptr;
         if (FT_Get_MM_Var(face, &mm) == 0 && mm) {
             if (mm->num_axis > 0 && mm->num_axis <= 16) {
@@ -508,7 +508,7 @@ void* Text::glyphFace(void* primaryPtr, uint32_t cp, int px, Weight w) {
     FT_Face primary = static_cast<FT_Face>(primaryPtr);
     if (!primary) return nullptr;
     // The primary face wins whenever it has the glyph, which keeps Latin and
-    // Cyrillic on Roboto and only borrows the CJK face for Han characters.
+    // Cyrillic on Inter and only borrows the CJK face for Han characters.
     if (FT_Get_Char_Index(primary, cp) != 0) return primary;
     void* fallback = fallbackFor(w, px);
     return fallback ? fallback : primary;
@@ -546,7 +546,7 @@ void Text::layout(const std::string& s, void* facePtr, int px, Weight w, int* ou
     }
     *outW = pen > 0 ? pen : 0;
     int height = static_cast<int>(face->size->metrics.height >> 6);
-    // A CJK line box is taller than Roboto's; using the taller one keeps the
+    // A CJK line box is taller than Inter's; using the taller one keeps the
     // texture from clipping Han glyphs at the top.
     if (usedFallback) {
         if (FT_Face fb = static_cast<FT_Face>(fallbackFor(w, px)))
@@ -564,7 +564,7 @@ void Text::drawIntoBuffer(const std::string& s, void* facePtr, int px, Weight w,
                           int oy) {
     FT_Face face = static_cast<FT_Face>(facePtr);
     int baseline = static_cast<int>(face->size->metrics.ascender >> 6);
-    // Shared baseline: CJK faces have a taller ascender than Roboto, so strings
+    // Shared baseline: CJK faces have a taller ascender than Inter, so strings
     // that mix scripts sit on the deeper one instead of clipping the Han glyphs.
     if (stringUsesFallback(facePtr, s, px, w)) {
         if (FT_Face fb = static_cast<FT_Face>(fallbackFor(w, px)))

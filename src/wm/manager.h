@@ -38,6 +38,7 @@
 #include "text.h"
 #include "theme.h"
 #include "util.h"
+#include "wallpaper_switcher.h"
 #include "widgets.h"
 
 namespace wm {
@@ -619,6 +620,11 @@ private:
     void beginWidgetDrag(int index, int x, int y, bool resize);
     void updateWidgetDrag(int x, int y);
     void endWidgetDrag();
+    // Desktop widget reflow: other cards move aside while one is dragged, with
+    // the same playful spring the desktop icons use.
+    void reflowDesktopWidgets(int dragged);
+    void reflowDesktopWidgetsFor(const Rect& draggedRect, int skipWidget);
+    void animateWidgetReflow(double dtMs);
     void addWidget(WidgetKind kind);
     // Adds a card of `kind` centred on a screen point: how a widget dragged out
     // of the gallery lands where the user let it go.
@@ -1106,6 +1112,9 @@ private:
     int hoverWidget = -1;
     int dragWidget = -1;          // widget being moved/resized, -1 when none
     bool widgetResizing = false;
+    std::vector<Rect> widgetDraw;            // shown rects, eased toward targets
+    std::vector<motion::Spring2> widgetPos;  // per-widget position springs
+    std::vector<Rect> widgetDragBase;        // rest positions before a drag
     Point widgetGrab;             // pointer offset inside the widget at grab
 
     // ---- Smart Apps folder widget (smartapps.cpp)
@@ -1282,6 +1291,15 @@ private:
     // Re-derives every string snapshotted at start-up (launcher names, the
     // Settings window title) after the language changes.
     void refreshShellLanguage();
+
+    // ---- wallpaper switcher (Apple Watch-style carousel)
+    WallpaperSwitcher wallpaperSwitcher;
+    bool desktopLongPressArmed = false;
+    bool desktopLongPressFired = false;
+    double desktopLongPressAt = 0.0;
+    Point desktopLongPressPos;
+    void openWallpaperSwitcher(const std::string& focusPath = std::string());
+    void updateDesktopLongPress();
 
     // ---- tablet / mobile mode
     bool tabletMode = false;          // the mode the shell has settled into

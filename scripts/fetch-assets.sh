@@ -3,8 +3,8 @@
 # assets/ so win11wm has no runtime dependency on git, rsvg or a font
 # installation:
 #
-#   assets/fonts/Roboto.ttf            the UI font and the digital clock's display
-#                                        face, one variable font (wght axis)
+#   assets/fonts/Inter.ttf             the UI font and the digital clock's display
+#                                        face, one variable font (wght + opsz)
 #   assets/icons-hatter/<name>.png       Hatter app icons (the shell default),
 #                                        rasterised from the Hatter checkout
 #   assets/icons/<name>.png              Reversal icon theme, rasterised flat
@@ -32,10 +32,10 @@ REVERSAL_REPO="https://github.com/yeyushengfan258/Reversal-icon-theme.git"
 REVERSAL_REF="master"
 HATTER_REPO="https://github.com/Mibea/Hatter.git"
 HATTER_THEME="Hatter"
-# Roboto, Apache 2.0, in its variable form (wdth + wght axes): one web download
-# buys the whole font stack -- weights 400/500/700 for the UI face and, driven to
-# its heaviest cut, the digital clock's display face.
-ROBOTO_URL="https://raw.githubusercontent.com/google/fonts/main/ofl/roboto/Roboto%5Bwdth%2Cwght%5D.ttf"
+# Inter (OFL), in its variable form from https://github.com/rsms/inter/ (wght +
+# opsz axes): one download covers the shell's SemiBold default and Bold, and is
+# also what the digital clock opens.
+INTER_URL="https://raw.githubusercontent.com/rsms/inter/master/docs/font-files/InterVariable.ttf"
 
 # Shell glyphs the WM asks for by name (see draw.cpp). Window buttons are not
 # listed: the shell draws those itself, so they only need to resolve when the
@@ -428,24 +428,24 @@ render_local_svgs() {
 fetch_fonts() {
   mkdir -p "$FONTS"
 
-  # --- Roboto: the UI font the whole shell is set in, fetched from the web. One
-  # file covers every weight the Fluent shell asks for through the wght axis, so
-  # the same download is what the digital clock opens through initFromFile() at
-  # its heaviest cut.
-  local target="$FONTS/Roboto.ttf"
+  # --- Inter: the UI font the whole shell is set in, fetched from the web. One
+  # file covers every weight the shell asks for (SemiBold default, Bold) through
+  # the wght axis, and the same download is what the digital clock opens through
+  # initFromFile().
+  local target="$FONTS/Inter.ttf"
   if [[ $FORCE -eq 0 && -s "$target" ]]; then
-    say "font: Roboto already present"
-  elif have curl && curl -fsSL --retry 2 -o "$target.tmp" "$ROBOTO_URL" 2>/dev/null &&
+    say "font: Inter already present"
+  elif have curl && curl -fsSL --retry 2 -o "$target.tmp" "$INTER_URL" 2>/dev/null &&
        [[ -s "$target.tmp" ]]; then
     mv -f "$target.tmp" "$target"
-    say "font: Roboto.ttf <- web ($ROBOTO_URL)"
-  elif have wget && wget -q -O "$target.tmp" "$ROBOTO_URL" 2>/dev/null &&
+    say "font: Inter.ttf <- web ($INTER_URL)"
+  elif have wget && wget -q -T 30 -O "$target.tmp" "$INTER_URL" 2>/dev/null &&
          [[ -s "$target.tmp" ]]; then
     mv -f "$target.tmp" "$target"
-    say "font: Roboto.ttf <- web ($ROBOTO_URL)"
+    say "font: Inter.ttf <- web ($INTER_URL)"
   else
     rm -f "$target.tmp"
-    say "warning: could not fetch Roboto from the web; the shell falls back to a system font"
+    say "warning: could not fetch Inter from the web; the shell falls back to a system font"
   fi
 }
 
@@ -509,10 +509,10 @@ if [[ $WANT_WALLPAPER -eq 1 ]]; then fetch_wallpaper || true; fi
 
 # A stamp lets run.sh skip this entirely on every later start. `wallpaper=` is
 # tracked explicitly so run.sh can notice a checkout made before it existed.
-if [[ -s "$FONTS/Roboto.ttf" || -d "$ICONS" || -d "$WALLPAPER" ]]; then
+if [[ -s "$FONTS/Inter.ttf" || -d "$ICONS" || -d "$WALLPAPER" ]]; then
   printf 'fonts=%s\ndisplay=%s\nicons=%s\nhatter=%s\nwallpaper=%s\n' \
-    "$([[ -s "$FONTS/Roboto.ttf" ]] && echo ok || echo missing)" \
-    "$([[ -s "$FONTS/Roboto.ttf" ]] && echo ok || echo missing)" \
+    "$([[ -s "$FONTS/Inter.ttf" ]] && echo ok || echo missing)" \
+    "$([[ -s "$FONTS/Inter.ttf" ]] && echo ok || echo missing)" \
     "$(find "$ICONS" -maxdepth 1 -name '*.png' 2>/dev/null | wc -l | tr -d ' ')" \
     "$(find "$HATTER_ICONS" -maxdepth 1 -name '*.png' 2>/dev/null | wc -l | tr -d ' ')" \
     "$([[ -s "$WALLPAPER/wallpaper.png" ]] && echo ok || echo missing)" \

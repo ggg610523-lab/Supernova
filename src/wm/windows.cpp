@@ -234,7 +234,11 @@ void Manager::readDecorations(Client* c) {
     const std::string& name = c->appName;
     const bool gallery = name.find("widget") != std::string::npos &&
                          name.find("gallery") != std::string::npos;
-    const bool frameless = (wantsNone || gallery) && c->managed;
+    // The Mayonnaise Settings app asks SDL for an undecorated window, but in
+    // this shell it should look like every other window: win11wm supplies the
+    // caption, icon, title and the minimize / maximize / close buttons.
+    const bool settingsApp = name.find("settings") != std::string::npos;
+    const bool frameless = (wantsNone || gallery) && c->managed && !settingsApp;
 
     if (frameless == c->frameless) return;
     c->frameless = frameless;

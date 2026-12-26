@@ -118,6 +118,7 @@ void Manager::setPointerFocus(struct wlr_surface* surface, double sx, double sy)
 }
 
 bool Manager::shellHasKeyboard() const {
+    if (wallpaperSwitcher.captured()) return true;
     if (settingsOpen || startOpen || ccOpen || altTabOpen || taskViewOpen || contextOpen) return true;
     if (confirmDeleteOpen || desktopRenameItem >= 0 || smartRenameWidget >= 0) return true;
     if (settingsClient && settingsClient->internalSettings) return true;
@@ -133,6 +134,14 @@ void Manager::onPointerMotion(double dx, double dy) {
     const int y = int(cursor ? cursor->y : 0);
     pointerX = x;
     pointerY = y;
+
+    if (wallpaperSwitcher.captured()) {
+        if (wallpaperSwitcher.motion(x, y)) dirty = true;
+        setPointerFocus(nullptr, 0.0, 0.0);
+        dirty = true;
+        requestFrame();
+        return;
+    }
 
     if (lockScreen && lockScreen->active()) {
         // Control Centre floats above the lock surface (iOS keeps it reachable
@@ -228,6 +237,14 @@ void Manager::onPointerButton(unsigned button, bool pressed, uint32_t time) {
         default: break;
     }
 
+    if (wallpaperSwitcher.captured()) {
+        if (pressed) wallpaperSwitcher.press(x, y, button);
+        else wallpaperSwitcher.release(x, y);
+        dirty = true;
+        requestFrame();
+        return;
+    }
+
     if (lockScreen && lockScreen->active()) {
         // Control Centre is the one shell surface above the lock screen; while
         // its panel is open it owns the pointer instead.
@@ -244,6 +261,14 @@ void Manager::onPointerButton(unsigned button, bool pressed, uint32_t time) {
         }
         lockScreen->pointerButton(x, y, button, pressed);
         if (pressed && lockScreen->takeControlCentreRequest()) toggleControlCenter();
+        if (pressed && button == Button1 && lockScreen->wallpaperLongPressAllowed()) {
+            desktopLongPressArmed = true;
+            desktopLongPressFired = false;
+            desktopLongPressAt = nowMs();
+            desktopLongPressPos = Point{x, y};
+            pointerX = x;
+            pointerY = y;
+        }
         dirty = true;
         requestFrame();
         return;
@@ -343,6 +368,11 @@ void Manager::onPointerButton(unsigned button, bool pressed, uint32_t time) {
 
 void Manager::onPointerAxis(double delta) {
     PointerFrame pointerFrame{seat};
+    if (wallpaperSwitcher.active()) {
+        if (wallpaperSwitcher.axis(delta > 0.0 ? 1.0 : -1.0)) dirty = true;
+        requestFrame();
+        return;
+    }
     if (lockScreen && lockScreen->active()) return;
     // Menus and drag sessions grabs own the pointer; send the scroll through the
     // seat so the grab (a popup's scrollable menu, a drag source) receives it.
@@ -373,6 +403,17 @@ void Manager::onKey(uint32_t keycode, uint32_t modifiers, bool pressed) {
                                          sizeof buf - 1);
     std::string typed;
     if (n > 0) typed.assign(buf, size_t(n));
+
+    if (wallpaperSwitcher.captured()) {
+        if (pressed && wallpaperSwitcher.key(sym)) dirty = true;
+        requestFrame();
+        return;
+    }
+    if (pressed && (modifiers & (ControlMask | Mod1Mask)) == (ControlMask | Mod1Mask) &&
+        (sym == XK_w || sym == XK_W)) {
+        openWallpaperSwitcher();
+        return;
+    }
 
     if (lockScreen && lockScreen->active()) {
         // Control Centre over the lock screen answers Escape and swallows the
@@ -511,10 +552,22 @@ void Manager::onShellButtonPress(int x, int y, unsigned button, Time time, unsig
     // before the client swallows it.
     if (handleChromePress(x, y, button, time)) return;
 
+    // A long press on bare desktop opens the wallpaper switcher; the hold is
+    // judged on a tick so motion cancels it before it fires.
+    if (button == Button1 && y < screenH - metrics::taskbarH &&
+        contentAt(x, y) == nullptr && desktopItemAt(x, y) < 0 && widgetAt(x, y) < 0) {
+        desktopLongPressArmed = true;
+        desktopLongPressFired = false;
+        desktopLongPressAt = nowMs();
+        desktopLongPressPos = Point{x, y};
+        pointerX = x;
+        pointerY = y;
+    }
     handleOverlayPress(x, y, button, time);
 }
 
 void Manager::onShellButtonRelease(int x, int y, unsigned button, Time time) {
+    desktopLongPressArmed = false;
     // Settings acts on the press; its release must not fall through to the home
     // screen or a window underneath. Ending a slider drag here commits the
     // tuned glass values.
@@ -667,6 +720,10 @@ void Manager::onShellMotion(int x, int y) {
     // and so has to know where the pointer has got to.
     pointerX = x;
     pointerY = y;
+    if (desktopLongPressArmed) {
+        const int dx = x - desktopLongPressPos.x, dy = y - desktopLongPressPos.y;
+        if (dx * dx + dy * dy > 10 * 10) desktopLongPressArmed = false;
+    }
     if (settingsOpen) {
         updateSettingsHover(x, y);
         return;
@@ -1951,6 +2008,11 @@ void Manager::updateDesktopIconDrag(int x, int y) {
         const int dx = x - desktopIconPressPos.x, dy = y - desktopIconPressPos.y;
         if (dx * dx + dy * dy < 25) return;  // 5px slop before a click becomes a drag
         desktopIconDragging = true;
+        if (!tabletMode) {
+            widgetDragBase.clear();
+            widgetDragBase.reserve(widgets.size());
+            for (const Widget& w : widgets) widgetDragBase.push_back(w.rect);
+        }
     }
     const int cellW = 92, cellH = 92;
     const int maxX = std::max(0, screenW - cellW);
@@ -1959,6 +2021,12 @@ void Manager::updateDesktopIconDrag(int x, int y) {
     const int py = std::clamp(y - desktopIconGrab.y, 0, maxY);
     desktopIconPlacement[desktopItems[size_t(dragDesktopIcon)].path] = Point{px, py};
     layoutDesktopIcons();
+    // A dragged desktop folder/icon also pushes widgets aside so it can land
+    // near them; they glide with the same reflow spring.
+    if (!tabletMode && desktopNoOverlap && size_t(dragDesktopIcon) < desktopIconRects.size()) {
+        reflowDesktopWidgetsFor(desktopIconRects[size_t(dragDesktopIcon)], -1);
+        layoutDesktopIcons();
+    }
     // Pin the carried icon exactly under the pointer -- shown cell and spring
     // alike -- so it never lags the cursor; only the icons reflowing around it
     // glide.
@@ -2039,10 +2107,11 @@ void Manager::endDesktopIconDrag(int x, int y, unsigned button) {
     }
     dragDesktopIcon = -1;
     desktopIconDragging = false;
+    widgetDragBase.clear();
     ungrabPointer();
     // A real drop is a new arrangement, so it is written as it lands rather than
     // being left for the end of the session -- a crash must not lose the cells.
-    if (dragged) saveDesktopIconPlacement(desktopIconPlacement);
+    if (dragged) saveDesktopLayout();
     if (index >= 0 && index < int(desktopItems.size()) && !dragged && button == Button1) {
         const Rect cell = desktopIconDraw.size() == desktopIconRects.size()
                               ? desktopIconDraw[size_t(index)]

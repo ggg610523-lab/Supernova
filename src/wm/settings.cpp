@@ -623,6 +623,7 @@ void Manager::activateSettingsRow(int id) {
         }
         case kSetTablet:
             closeSettingsWindow();
+            saveTabletMode(!tabletMode);
             setTabletMode(!tabletMode);
             closeOverlays();
             return;

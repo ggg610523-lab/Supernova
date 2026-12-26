@@ -1,0 +1,7 @@
+# Hashes of file build rules.
+65deabae73dbf26d728ccea357dabbf7 mayonnaise/src/embedded/InterVariable_ttf.cpp
+daaa30c309792ac7935a463787a3f3de mayonnaise/src/embedded/blur_down_frag.cpp
+5e8a405fca3734f14dd013840a5eea3c mayonnaise/src/embedded/blur_up_frag.cpp
+183c6a7f94ec4f5018611b144fa898e8 mayonnaise/src/embedded/fullscreen_vert.cpp
+d797cc5bb90f3a6daf24c239ba8f6905 mayonnaise/src/embedded/ui_frag.cpp
+dfb2ecb0619958e24a236bc55d85078d mayonnaise/src/embedded/ui_vert.cpp

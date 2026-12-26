@@ -535,6 +535,59 @@ std::vector<AppEntry> scanApps() {
         std::sort(names.begin(), names.end());
         for (const std::string& n : names) parseDesktop(dir + "/" + n, &apps, &seen);
     }
+    // This shell's bundled File Explorer replaces the host's file manager in the
+    // app list. The host entries (Nautilus, Dolphin, Thunar, ...) stay on the
+    // host; only win11wm's own launcher list is wired this way.
+    {
+        const std::string explorerPath = explorerAppPath();
+        const std::string explorerExec = explorerPath.empty() ? "explorer" : explorerPath;
+        auto quote = [](const std::string& s) {
+            std::string out = "'";
+            for (char c : s) {
+                if (c == '\'') out += "'\\''";
+                else out += c;
+            }
+            out += "'";
+            return out;
+        };
+        std::vector<AppEntry> kept;
+        bool hasExplorer = false;
+        for (AppEntry& e : apps) {
+            const std::string ex = lower(e.exec);
+            const std::string wm = e.wmClass;
+            const std::string nm = lower(e.name);
+            const bool explorerEntry =
+                wm == "explorer" || ex.rfind("explorer", 0) == 0 ||
+                ex.find("/explorer") != std::string::npos || nm == "file explorer";
+            if (explorerEntry) {
+                if (!hasExplorer) {
+                    e.exec = quote(explorerExec);
+                    kept.push_back(std::move(e));
+                    hasExplorer = true;
+                }
+                continue;
+            }
+            const bool otherFileManager =
+                ex.find("nautilus") != std::string::npos || wm.find("nautilus") != std::string::npos ||
+                ex.find("dolphin") != std::string::npos || ex.find("thunar") != std::string::npos ||
+                ex.find("nemo") != std::string::npos || ex.find("pcmanfm") != std::string::npos ||
+                nm == "files" || nm == "file manager";
+            if (otherFileManager) continue;
+            kept.push_back(std::move(e));
+        }
+        apps = std::move(kept);
+        if (!hasExplorer) {
+            AppEntry explorer;
+            explorer.name = i18n::tr("File Explorer");
+            explorer.exec = quote(explorerExec);
+            explorer.generic = "files folders explorer file manager trash";
+            explorer.icon = "explorer";
+            explorer.wmClass = "explorer";
+            explorer.searchKey = lower(explorer.name + " " + explorer.generic);
+            apps.push_back(std::move(explorer));
+        }
+    }
+
     // Settings is part of the shell, not something installed, so it is appended
     // after the scan and then sorted in with everything else. Its sentinel Exec is
     // intercepted by the shell before any process could be forked.
@@ -582,10 +635,12 @@ std::string quoteProgram(const std::string& program) {
     return program.find_first_of(" '\"") == std::string::npos ? program : shellQuotePath(program);
 }
 
-/// The bundled File Explorer: an explicit override wins, then the per-user
-/// install, then whatever "explorer" resolves to on PATH.
+/// The bundled File Explorer: an explicit override wins, then the copy built
+/// beside win11wm, then the per-user install, then PATH.
 std::string fileManagerProgram() {
     if (const char* env = std::getenv("WIN11WM_FILE_MANAGER"); env && *env) return env;
+    const std::string bundled = explorerAppPath();
+    if (!bundled.empty()) return bundled;
     if (const char* home = std::getenv("HOME")) {
         const std::string local = std::string(home) + "/.local/bin/explorer";
         if (access(local.c_str(), X_OK) == 0) return local;
@@ -626,8 +681,15 @@ void launchApp(const std::string& exec) {
 #ifdef WIN11WM_WAYLAND
         unsetenv("DISPLAY");
 #else
+        // libwayland defaults to wayland-0 when WAYLAND_DISPLAY is unset, so
+        // unsetting it alone still lets SDL apps (Settings, Explorer) open on
+        // the host Wayland session. Force the X11 video driver for this
+        // private X server, and cover both SDL2 and SDL3 variable names.
         unsetenv("WAYLAND_DISPLAY");
-        unsetenv("SDL_VIDEODRIVER");
+        unsetenv("WAYLAND_SOCKET");
+        unsetenv("XDG_SESSION_TYPE");
+        setenv("SDL_VIDEODRIVER", "x11", 1);
+        setenv("SDL_VIDEO_DRIVER", "x11", 1);
 #endif
         execl("/bin/sh", "sh", "-c", exec.c_str(), static_cast<char*>(nullptr));
         _exit(127);
@@ -1382,6 +1444,29 @@ bool saveDesktopNoOverlap(bool on) {
     return true;
 }
 
+bool loadTabletMode() {
+    const std::string path = configFile("tablet-mode");
+    if (path.empty()) return false;
+    std::ifstream in(path);
+    int v = 0;
+    if (!(in >> v)) return false;
+    return v != 0;
+}
+
+bool saveTabletMode(bool on) {
+    const std::string path = configFile("tablet-mode");
+    if (path.empty()) {
+        log("cannot save the tablet mode option: no XDG_CONFIG_HOME or HOME");
+        return false;
+    }
+    if (!writeFileAtomicImpl(path, std::string(on ? "1\n" : "0\n"))) {
+        log("cannot write the tablet mode option to %s", path.c_str());
+        return false;
+    }
+    log("saved tablet mode %d to %s", on ? 1 : 0, path.c_str());
+    return true;
+}
+
 bool loadLiquidGlass() {
     const std::string path = configFile("liquid-glass");
     if (path.empty()) return true;
@@ -1467,6 +1552,28 @@ std::string widgetGalleryAppPath() {
             if (access(beside.c_str(), X_OK) == 0) return beside;
             // In a development build the gallery keeps its app subdirectory.
             const std::string nested = path + "apps/widget_gallery/widget-gallery";
+            if (access(nested.c_str(), X_OK) == 0) return nested;
+        }
+    }
+    return {};
+}
+
+std::string explorerAppPath() {
+    if (const char* env = std::getenv("SUPERNOVA_EXPLORER_APP")) {
+        if (env[0] != '\0' && access(env, X_OK) == 0) return env;
+    }
+    char exe[4096];
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        std::string path(exe);
+        const size_t slash = path.find_last_of('/');
+        if (slash != std::string::npos) {
+            path.resize(slash + 1);
+            const std::string beside = path + "explorer";
+            if (access(beside.c_str(), X_OK) == 0) return beside;
+            // In a development build Explorer keeps its app subdirectory.
+            const std::string nested = path + "apps/explorer/explorer";
             if (access(nested.c_str(), X_OK) == 0) return nested;
         }
     }

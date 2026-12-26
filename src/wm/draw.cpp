@@ -297,6 +297,10 @@ void Manager::render() {
         // is the one shell surface allowed to sit above the lock layout.
         if (on(kLayCC) && (ccOpen || ccAnim > 0.0)) drawControlCenter();
     }
+    // The Apple Watch-style wallpaper switcher sits above both the desktop and
+    // the lock surface when it was opened from the clock layer.
+    if (wallpaperSwitcher.active())
+        wallpaperSwitcher.draw(comp, text, screenW, screenH, liquidGlass, glass);
     if (opts->stats) drawStats();
 }
 
@@ -330,9 +334,10 @@ void Manager::layoutDesktopIcons() {
     // A cell is in the way when a widget sits on it or another hand-placed icon
     // already claimed it. The same test the automatic grid below makes, split out
     // so a hand-placed icon that lands on top of one can look for a free cell.
-    const auto cellBlocked = [&](const Rect& cell) {
-        for (const Widget& w : widgets)
-            if (cell.inflated(8).intersects(w.rect)) return true;
+    const auto cellBlocked = [&](const Rect& cell, bool ignoreWidgets) {
+        if (!ignoreWidgets)
+            for (const Widget& w : widgets)
+                if (cell.inflated(8).intersects(w.rect)) return true;
         for (const Rect& p : placed)
             if (cell.inflated(4).intersects(p)) return true;
         return false;
@@ -353,12 +358,18 @@ void Manager::layoutDesktopIcons() {
         // lands on screen rather than off in the margin.
         const int px = std::clamp(it->second.x, 0, maxX);
         const int py = std::clamp(it->second.y, 0, maxY);
-        Rect cell{px, py, cellW, cellH};
+        // Snap every hand-placed icon to the grid cell nearest its saved spot,
+        // so all desktop items live on the same organized grid instead of
+        // floating at arbitrary pixel offsets.
+        Rect cell = cellAt(cellIndexNear(px, py));
+        // The icon being dragged right now ignores widgets in its own cell: the
+        // widgets move aside for it instead (see updateDesktopIconDrag()).
+        const bool draggingThis = desktopIconDragging && int(i) == dragDesktopIcon;
         // With no-overlap on, a hand-placed icon that a widget (or another
         // hand-placed icon) has since moved over is nudged to the nearest free
         // slot instead of sitting under it. The saved spot is untouched, so
         // clearing the obstruction later brings the icon straight back.
-        if (desktopNoOverlap && cellBlocked(cell)) {
+        if (desktopNoOverlap && cellBlocked(cell, draggingThis)) {
             const int base = cellIndexNear(px, py);
             int chosen = -1;
             for (int d = 0; d < 4096 && chosen < 0; ++d) {
@@ -367,7 +378,7 @@ void Manager::layoutDesktopIcons() {
                     if (n < 0) continue;
                     const Rect cand = cellAt(n);
                     if (cand.x > maxX || cand.y > maxY) continue;
-                    if (!cellBlocked(cand)) {
+                    if (!cellBlocked(cand, draggingThis)) {
                         chosen = n;
                         break;
                     }

@@ -18,6 +18,7 @@
 
 #include "liquidglass.h"
 #include "motion.h"
+#include "theme.h"
 #include "util.h"
 
 namespace wm {
@@ -34,6 +35,9 @@ public:
     };
 
     void init(const std::string& assetDir);
+    // Builds the library and decodes/uploads every wallpaper preview at start up,
+    // so opening and swiping the switcher never waits on a thumbnail.
+    void preload(Compositor& comp);
 
     // True while the sheet is open OR still animating away. The manager draws it
     // for this whole span and must not treat the desktop as interactive.
@@ -98,13 +102,13 @@ private:
     int cardAt(int x, int y, int screenW, int screenH) const;
 
     void refresh();
-    void rebuildShown();
     bool addToLibrary(const std::string& path);
-    void toggleFavorite();
     void removeSelected();
+    void editSelected();
     void applyIndex(int i);
     void showToast(const std::string& msg, double nowMs);
     bool processPicker();
+    void openGallery();
     void loadThumb(Compositor& comp, const std::string& path);
     const Thumb* thumbFor(const std::string& path) const;
     void drawCircleButton(Compositor& comp, const Rect& r, bool hot, bool liquidGlass,
@@ -113,7 +117,7 @@ private:
                   const GlassSettings& glass, float alpha);
     void drawCloseGlyph(Compositor& comp, const Rect& r, const Color& c, float alpha);
     void drawPlusGlyph(Compositor& comp, const Rect& r, const Color& c, float alpha);
-    void drawHeart(Compositor& comp, const Rect& r, const Color& c, float alpha);
+    void drawEditGlyph(Compositor& comp, const Rect& r, const Color& c, float alpha);
     void drawTrash(Compositor& comp, const Rect& r, const Color& c, float alpha);
     void drawCheck(Compositor& comp, const Rect& r, const Color& c, float alpha);
 
@@ -122,11 +126,9 @@ private:
     std::string currentPath_;
 
     std::vector<Entry> entries_;      // deduped library order
-    std::vector<int> shown_;          // indices into entries_, after the filter
-    std::vector<std::string> favorites_;
+    std::vector<int> shown_;          // indices into entries_
     std::unordered_map<std::string, Thumb> thumbs_;
 
-    bool favoriteOnly_ = false;
     int index_ = 0;
     double scroll_ = 0.0;
     motion::Spring scrollSpring_;
@@ -146,7 +148,7 @@ private:
     int lastDragX_ = 0;
     double lastDragMs_ = 0.0;
     int pressButton_ = -1;
-    int hoverButton_ = -1;       // 0 close, 1 add, 2 heart, 3 trash, 4 set, 5 all, 6 favs
+    int hoverButton_ = -1;       // 0 close, 1 add, 2 edit, 3 trash, 4 set
     int hoverCard_ = -1;
 
     std::string pendingApply_;
@@ -154,12 +156,23 @@ private:
     bool reopen_ = false;
     bool addPending_ = false;
 
+    // In-sheet gallery opened by Add: thumbnails of wallpapers found in the
+    // library, the bundled wallpaper folder and the usual picture folders.
+    bool gallery_ = false;
+    double galleryAnim_ = 0.0;
+    motion::Spring gallerySpring_;
+    int galleryScroll_ = 0;
+    int galleryMaxScroll_ = 0;
+    int hoverGallery_ = -1;
+    std::vector<std::string> galleryPaths_;
+    std::vector<Rect> galleryRects_;  // draw-time hit rects, indexed like gallery_
+
     std::string toast_;
     double toastUntil_ = 0.0;
     double lastTick_ = 0.0;
 
     // Draw-time hit geometry, reused by press so the two can never disagree.
-    Rect closeRect_, addRect_, heartRect_, trashRect_, setRect_, allRect_, favRect_;
+    Rect closeRect_, addRect_, editRect_, trashRect_, setRect_;
     int screenW_ = 1280, screenH_ = 800;
 };
 

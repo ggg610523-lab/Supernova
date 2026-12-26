@@ -348,7 +348,10 @@ void Manager::activateCcControl(int id) {
         }
         case kCcNight: sysctl.setNightLight(!s.nightLight); break;
         case kCcShowDesktop: toggleShowDesktop(); break;
-        case kCcTablet: setTabletMode(!tabletMode); break;
+        case kCcTablet:
+            saveTabletMode(!tabletMode);
+            setTabletMode(!tabletMode);
+            break;
         case kCcLight: setLightMode(!theme::isLight()); break;
         case kCcLock: lockNow(); break;
         case kCcScreenshot: sysctl.screenshot(); break;

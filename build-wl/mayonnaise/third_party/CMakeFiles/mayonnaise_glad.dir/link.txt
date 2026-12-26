@@ -1,0 +1,2 @@
+/usr/bin/ar qc libmayonnaise_glad.a CMakeFiles/mayonnaise_glad.dir/glad/src/gl.c.o
+/usr/bin/ranlib libmayonnaise_glad.a

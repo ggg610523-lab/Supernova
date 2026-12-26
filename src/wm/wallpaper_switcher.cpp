@@ -15,13 +15,17 @@
 #include <sstream>
 
 #include "apps.h"
-#include "compositor.h"
+#include <compositor.h>
 #include "i18n.h"
 #include "imageload.h"
 #include "text.h"
 #include "theme.h"
 
 namespace wm {
+#ifdef WIN11WM_WAYLAND
+// The Wayland build has no Xlib Button constants; match the shell's own enum.
+constexpr unsigned Button1 = 1, Button2 = 2, Button3 = 3, Button4 = 4, Button5 = 5;
+#endif
 namespace {
 
 constexpr int kThumbMax = 1080;   // longest side of a cached preview
@@ -99,6 +103,41 @@ std::string shellQuote(const std::string& s) {
     return out;
 }
 
+int galleryColumns(int screenW) {
+    if (screenW >= 1480) return 5;
+    if (screenW < 700) return 2;
+    if (screenW < 1000) return 3;
+    return 4;
+}
+
+// Walks one picture folder a couple of levels deep and appends wallpaper
+// images. Hidden files and duplicates are skipped, and the list is capped so
+// opening the gallery stays fast on a full Pictures directory.
+void collectGalleryImages(const std::string& dir, int depth, std::vector<std::string>* out,
+                          std::set<std::string>& seen) {
+    constexpr size_t kMaxGallery = 120;
+    if (dir.empty() || out->size() >= kMaxGallery || !directory(dir)) return;
+    std::vector<std::string> names;
+    if (DIR* d = opendir(dir.c_str())) {
+        while (dirent* e = readdir(d)) {
+            if (e->d_name[0] == '.') continue;
+            names.emplace_back(e->d_name);
+        }
+        closedir(d);
+    }
+    std::sort(names.begin(), names.end());
+    for (const std::string& name : names) {
+        if (out->size() >= kMaxGallery) break;
+        const std::string path = dir + "/" + name;
+        if (directory(path)) {
+            if (depth > 0) collectGalleryImages(path, depth - 1, out, seen);
+            continue;
+        }
+        if (!regularFile(path) || !isWallpaperImage(path)) continue;
+        if (seen.insert(path).second) out->push_back(path);
+    }
+}
+
 }  // namespace
 
 void WallpaperSwitcher::init(const std::string& assetDir) {
@@ -108,7 +147,6 @@ void WallpaperSwitcher::init(const std::string& assetDir) {
     // the picker has ever been used. Creating it is the one write init does.
     const std::string dir = configPath("wallpapers");
     if (!dir.empty() && !directory(dir)) mkdir(dir.c_str(), 0755);
-    favorites_ = readLines(configPath("wallpaper-favorites"));
 }
 
 // ------------------------------------------------------------------ library
@@ -128,7 +166,6 @@ void WallpaperSwitcher::refresh() {
     add(currentPath_);
 
     for (const std::string& line : readLines(libraryPath())) add(line);
-    for (const std::string& line : favorites_) add(line);
 
     // Anything dropped straight into the wallpapers folder, in name order.
     const std::string dir = configPath("wallpapers");
@@ -157,20 +194,8 @@ void WallpaperSwitcher::refresh() {
         e.name = e.bundled ? i18n::tr("Supernova") : prettyName(path);
         entries_.push_back(std::move(e));
     }
-    rebuildShown();
-}
-
-void WallpaperSwitcher::rebuildShown() {
     shown_.clear();
-    for (size_t i = 0; i < entries_.size(); ++i) {
-        if (!favoriteOnly_) {
-            shown_.push_back(int(i));
-            continue;
-        }
-        const auto& fav = favorites_;
-        if (std::find(fav.begin(), fav.end(), entries_[i].path) != fav.end())
-            shown_.push_back(int(i));
-    }
+    for (size_t i = 0; i < entries_.size(); ++i) shown_.push_back(int(i));
     if (!shown_.empty())
         index_ = clampi(index_, 0, int(shown_.size()) - 1);
     else
@@ -180,6 +205,11 @@ void WallpaperSwitcher::rebuildShown() {
 const WallpaperSwitcher::Thumb* WallpaperSwitcher::thumbFor(const std::string& path) const {
     const auto it = thumbs_.find(path);
     return it == thumbs_.end() ? nullptr : &it->second;
+}
+
+void WallpaperSwitcher::preload(Compositor& comp) {
+    refresh();
+    for (const Entry& e : entries_) loadThumb(comp, e.path);
 }
 
 void WallpaperSwitcher::loadThumb(Compositor& comp, const std::string& path) {
@@ -224,16 +254,6 @@ bool WallpaperSwitcher::open(int screenW, int screenH, const std::string& focusP
             break;
         }
     }
-    if (found < 0 && favoriteOnly_) {
-        favoriteOnly_ = false;
-        rebuildShown();
-        for (size_t i = 0; i < shown_.size(); ++i) {
-            if (entries_[size_t(shown_[i])].path == want) {
-                found = int(i);
-                break;
-            }
-        }
-    }
     if (found < 0 && !shown_.empty()) {
         for (size_t i = 0; i < shown_.size(); ++i) {
             if (entries_[size_t(shown_[i])].path == currentPath_) {
@@ -255,6 +275,12 @@ bool WallpaperSwitcher::open(int screenW, int screenH, const std::string& focusP
     dragVel_ = 0.0;
     pendingApply_.clear();
     selectPath_ = focusPath;
+    gallery_ = false;
+    galleryAnim_ = 0.0;
+    gallerySpring_.adopt(0.0, true);
+    galleryScroll_ = 0;
+    hoverGallery_ = -1;
+    galleryRects_.clear();
     toast_.clear();
     toastUntil_ = 0.0;
     lastTick_ = 0.0;
@@ -265,8 +291,44 @@ void WallpaperSwitcher::close() {
     if (!open_ && openAnim_ <= 0.001) return;
     open_ = false;
     closing_ = true;
+    gallery_ = false;
+    galleryAnim_ = 0.0;
+    gallerySpring_.adopt(0.0, true);
     dragging_ = dragArmed_ = false;
     dragIndex_ = -1;
+}
+
+void WallpaperSwitcher::openGallery() {
+    galleryPaths_.clear();
+    std::set<std::string> seen;
+    constexpr size_t kMaxGallery = 120;
+
+    const auto add = [&](const std::string& path) {
+        if (galleryPaths_.size() >= kMaxGallery) return;
+        if (!regularFile(path) || !isWallpaperImage(path)) return;
+        if (seen.insert(path).second) galleryPaths_.push_back(path);
+    };
+
+    // Library wallpapers first so the current set is easy to jump back to.
+    for (const Entry& e : entries_) add(e.path);
+
+    const std::string wallpapersDir = configPath("wallpapers");
+    if (!wallpapersDir.empty()) collectGalleryImages(wallpapersDir, 1, &galleryPaths_, seen);
+    if (!assetDir_.empty()) collectGalleryImages(assetDir_ + "/wallpaper", 2, &galleryPaths_, seen);
+
+    if (const char* home = std::getenv("HOME")) {
+        const std::string h(home);
+        collectGalleryImages(h + "/Pictures", 2, &galleryPaths_, seen);
+        collectGalleryImages(h + "/Downloads", 1, &galleryPaths_, seen);
+        collectGalleryImages(h + "/.local/share/backgrounds", 1, &galleryPaths_, seen);
+    }
+    collectGalleryImages("/usr/share/backgrounds", 1, &galleryPaths_, seen);
+    collectGalleryImages("/usr/share/wallpapers", 1, &galleryPaths_, seen);
+
+    galleryScroll_ = 0;
+    galleryMaxScroll_ = 0;
+    hoverGallery_ = -1;
+    gallery_ = true;
 }
 
 bool WallpaperSwitcher::takeApply(std::string* path) {
@@ -371,40 +433,48 @@ WallpaperSwitcher::Press WallpaperSwitcher::press(int x, int y, unsigned button)
         return Press::Handled;
     }
     if (addRect_.contains(x, y)) {
-        // The picker is a real client; the sheet has to go away so the dialog is
-        // visible and can take the pointer and keyboard.
-        const std::string mailbox = configPath("wallpaper-add");
-        const std::string command =
-            "tmp=$(mktemp) && zenity --file-selection --multiple --title='Add Wallpapers' "
-            "--file-filter='Images | *.png *.jpg *.jpeg *.bmp *.tga' > \"$tmp\" && "
-            "mv \"$tmp\" " + shellQuote(mailbox) + " || rm -f \"$tmp\"";
-        close();
-        addPending_ = true;
-        launchApp(command);
-        return Press::OpenedPicker;
-    }
-    if (allRect_.contains(x, y)) {
-        if (favoriteOnly_) {
-            favoriteOnly_ = false;
-            rebuildShown();
-            scroll_ = double(index_);
-            scrollSpring_.adopt(scroll_, true);
+        if (gallery_ || galleryAnim_ > 0.001) {
+            gallery_ = false;
+            hoverGallery_ = -1;
+        } else {
+            openGallery();
         }
         return Press::Handled;
     }
-    if (favRect_.contains(x, y)) {
-        if (!favoriteOnly_) {
-            favoriteOnly_ = true;
-            rebuildShown();
-            scroll_ = double(index_);
-            scrollSpring_.adopt(scroll_, true);
+    if (gallery_ && galleryAnim_ > 0.35) {
+        for (size_t i = 0; i < galleryRects_.size() && i < galleryPaths_.size(); ++i) {
+            const Rect& r = galleryRects_[i];
+            if (r.w <= 0 || !r.contains(x, y)) continue;
+            const std::string path = galleryPaths_[i];
+            addToLibrary(path);
+            selectPath_ = path;
+            refresh();
+            int found = -1;
+            for (size_t k = 0; k < shown_.size(); ++k) {
+                if (entries_[size_t(shown_[k])].path == path) {
+                    found = int(k);
+                    break;
+                }
+            }
+            if (found >= 0) {
+                index_ = found;
+                scroll_ = double(index_);
+                scrollSpring_.adopt(scroll_, true);
+            }
+            gallery_ = false;
+            hoverGallery_ = -1;
+            showToast(i18n::tf("%d added", 1), nowMs());
+            return Press::Handled;
         }
         return Press::Handled;
     }
+    // While the gallery is fading out, do not let clicks reach the carousel
+    // underneath it.
+    if (galleryAnim_ > 0.001) return Press::Handled;
     if (shown_.empty()) return Press::Handled;
 
-    if (heartRect_.contains(x, y)) {
-        toggleFavorite();
+    if (editRect_.contains(x, y)) {
+        editSelected();
         return Press::Handled;
     }
     if (trashRect_.contains(x, y)) {
@@ -437,19 +507,31 @@ bool WallpaperSwitcher::motion(int x, int y) {
     if (open_ && !closing_) {
         if (closeRect_.contains(x, y)) hb = 0;
         else if (addRect_.contains(x, y)) hb = 1;
-        else if (heartRect_.contains(x, y) && !shown_.empty()) hb = 2;
+        else if (editRect_.contains(x, y) && !shown_.empty()) hb = 2;
         else if (trashRect_.contains(x, y) && !shown_.empty()) hb = 3;
         else if (setRect_.contains(x, y) && !shown_.empty()) hb = 4;
-        else if (allRect_.contains(x, y)) hb = 5;
-        else if (favRect_.contains(x, y)) hb = 6;
     }
     if (hb != hoverButton_) {
         hoverButton_ = hb;
         changed = true;
     }
-    const int hc = open_ ? cardAt(x, y, screenW_, screenH_) : -1;
+    const int hc = open_ && !gallery_ ? cardAt(x, y, screenW_, screenH_) : -1;
     if (hc != hoverCard_) {
         hoverCard_ = hc;
+        changed = true;
+    }
+    int hg = -1;
+    if (open_ && gallery_) {
+        for (size_t i = 0; i < galleryRects_.size(); ++i) {
+            const Rect& r = galleryRects_[i];
+            if (r.w > 0 && r.contains(x, y)) {
+                hg = int(i);
+                break;
+            }
+        }
+    }
+    if (hg != hoverGallery_) {
+        hoverGallery_ = hg;
         changed = true;
     }
 
@@ -508,7 +590,13 @@ bool WallpaperSwitcher::release(int x, int y) {
 }
 
 bool WallpaperSwitcher::axis(double delta) {
-    if (!active() || !open_ || shown_.empty()) return false;
+    if (!active() || !open_) return false;
+    if (gallery_) {
+        galleryScroll_ = clampi(galleryScroll_ + (delta > 0.0 ? 120 : -120), 0,
+                                std::max(0, galleryMaxScroll_));
+        return true;
+    }
+    if (shown_.empty()) return false;
     const int step = delta > 0.0 ? 1 : -1;
     index_ = clampi(index_ + step, 0, int(shown_.size()) - 1);
     if (!dragging_) scrollSpring_.adopt(scroll_, false);
@@ -517,6 +605,23 @@ bool WallpaperSwitcher::axis(double delta) {
 
 bool WallpaperSwitcher::key(int sym) {
     if (!active() || !open_ || closing_) return false;
+    if (gallery_ || galleryAnim_ > 0.001) {
+        if (sym == XK_Escape) {
+            gallery_ = false;
+            hoverGallery_ = -1;
+            return true;
+        }
+        if (!gallery_) return true;
+        if (sym == XK_Up || sym == XK_Left) {
+            galleryScroll_ = clampi(galleryScroll_ - 120, 0, std::max(0, galleryMaxScroll_));
+            return true;
+        }
+        if (sym == XK_Down || sym == XK_Right) {
+            galleryScroll_ = clampi(galleryScroll_ + 120, 0, std::max(0, galleryMaxScroll_));
+            return true;
+        }
+        return true;
+    }
     if (sym == XK_Escape) {
         close();
         return true;
@@ -538,8 +643,8 @@ bool WallpaperSwitcher::key(int sym) {
         removeSelected();
         return true;
     }
-    if (sym == XK_f || sym == XK_F) {
-        toggleFavorite();
+    if (sym == XK_e || sym == XK_E) {
+        editSelected();
         return true;
     }
     return false;
@@ -557,29 +662,24 @@ void WallpaperSwitcher::applyIndex(int i) {
     close();
 }
 
-void WallpaperSwitcher::toggleFavorite() {
+void WallpaperSwitcher::editSelected() {
     if (shown_.empty() || index_ < 0 || index_ >= int(shown_.size())) return;
-    const std::string path = entries_[size_t(shown_[size_t(index_)])].path;
-    auto it = std::find(favorites_.begin(), favorites_.end(), path);
-    if (it == favorites_.end()) {
-        favorites_.push_back(path);
-        showToast(i18n::tr("Added to Favorites"), nowMs());
-    } else {
-        favorites_.erase(it);
-        showToast(i18n::tr("Removed from Favorites"), nowMs());
+    const Entry e = entries_[size_t(shown_[size_t(index_)])];
+    if (e.bundled) {
+        showToast(i18n::tr("The bundled wallpaper can't be edited"), nowMs());
+        return;
     }
-    writeFileAtomic(configPath("wallpaper-favorites"), joinLines(favorites_));
-    if (favoriteOnly_) {
-        const int keep = index_;
-        rebuildShown();
-        if (shown_.empty()) {
-            index_ = 0;
-            scroll_ = 0.0;
-            scrollSpring_.adopt(0.0, true);
-        } else {
-            index_ = clampi(keep, 0, int(shown_.size()) - 1);
-        }
-    }
+    // The sheet is modal and grabs input, so get out of the way before the
+    // editor launches; the file opens in the first image editor available.
+    const std::string q = shellQuote(e.path);
+    const std::string cmd =
+        "if command -v gimp >/dev/null 2>&1; then gimp " + q +
+        "; elif command -v krita >/dev/null 2>&1; then krita " + q +
+        "; elif command -v pinta >/dev/null 2>&1; then pinta " + q +
+        "; elif command -v kolourpaint >/dev/null 2>&1; then kolourpaint " + q +
+        "; else xdg-open " + q + "; fi";
+    close();
+    launchApp(cmd);
 }
 
 void WallpaperSwitcher::removeSelected() {
@@ -593,10 +693,6 @@ void WallpaperSwitcher::removeSelected() {
     std::vector<std::string> lib = readLines(libraryPath());
     lib.erase(std::remove(lib.begin(), lib.end(), e.path), lib.end());
     writeFileAtomic(libraryPath(), joinLines(lib));
-
-    favorites_.erase(std::remove(favorites_.begin(), favorites_.end(), e.path),
-                     favorites_.end());
-    writeFileAtomic(configPath("wallpaper-favorites"), joinLines(favorites_));
 
     if (e.path == currentPath_) {
         currentPath_ = bundledPath_;
@@ -655,7 +751,6 @@ bool WallpaperSwitcher::processPicker() {
     addPending_ = false;
     if (added <= 0) return false;
 
-    favoriteOnly_ = false;
     selectPath_ = last;
     refresh();
     reopen_ = true;
@@ -698,6 +793,19 @@ bool WallpaperSwitcher::tick(double now, Compositor& comp, int screenW, int scre
         closing_ = false;
     }
 
+    const double gTarget = gallery_ ? 1.0 : 0.0;
+    if (gallerySpring_.value != galleryAnim_)
+        gallerySpring_.adopt(galleryAnim_, true);
+    if (!gallerySpring_.settled(gTarget)) {
+        gallerySpring_.configureIOS(0.46, 0.88);
+        gallerySpring_.step(gTarget, dt);
+        galleryAnim_ = clamp01(gallerySpring_.value);
+        dirty = true;
+    } else if (galleryAnim_ != gTarget) {
+        galleryAnim_ = gTarget;
+        dirty = true;
+    }
+
     if (open_ && !shown_.empty()) {
         const double goal = double(index_);
         if (!dragging_) {
@@ -715,7 +823,7 @@ bool WallpaperSwitcher::tick(double now, Compositor& comp, int screenW, int scre
 
         // Decode at most one preview per tick, nearest first, so a large folder
         // never makes the opening frames stutter.
-        if (!closing_) {
+        if (!closing_ && !gallery_) {
             const int n = int(shown_.size());
             bool loaded = false;
             for (int radius = 0; radius <= 2 && !loaded; ++radius) {
@@ -741,6 +849,27 @@ bool WallpaperSwitcher::tick(double now, Compositor& comp, int screenW, int scre
         }
     }
 
+    // The gallery decodes one visible preview per tick too.
+    if (open_ && gallery_ && !closing_ && !galleryPaths_.empty()) {
+        const int cols = galleryColumns(screenW_);
+        const int margin = 44, top = 112, bottom = screenH_ - 36, gap = 16;
+        const int cellW = (screenW_ - 2 * margin - gap * (cols - 1)) / cols;
+        const int cellH = std::max(90, cellW * 9 / 16);
+        const int rowStride = cellH + gap;
+        const int n = int(galleryPaths_.size());
+        for (int i = 0; i < n; ++i) {
+            const int row = i / cols;
+            const int y = top + row * rowStride - galleryScroll_;
+            if (y + cellH < top || y > bottom) continue;
+            const std::string& path = galleryPaths_[size_t(i)];
+            auto it = thumbs_.find(path);
+            if (it != thumbs_.end() && (it->second.loaded || it->second.failed)) continue;
+            loadThumb(comp, path);
+            dirty = true;
+            break;
+        }
+    }
+
     if (toastUntil_ > 0.0) {
         if (now > toastUntil_) {
             toast_.clear();
@@ -758,56 +887,46 @@ bool WallpaperSwitcher::tick(double now, Compositor& comp, int screenW, int scre
 void WallpaperSwitcher::drawCircleButton(Compositor& comp, const Rect& r, bool hot,
                                          bool liquidGlass, const GlassSettings& glass,
                                          float alpha) {
-    if (liquidGlass) {
-        LiquidGlassParams gp;
-        gp.blurAmount = glass.blur;
-        gp.refraction = glass.refraction;
-        gp.chromAberration = glass.chromAberration;
-        gp.edgeHighlight = glass.edgeHighlight;
-        gp.specular = glass.specular;
-        gp.fresnel = glass.fresnel;
-        gp.zRadius = glass.zRadius;
-        gp.saturation = glass.saturation;
-        gp.brightness = glass.brightness;
-        gp.cornerRadius = float(r.h) * 0.5f;
-        gp.opacity = alpha;
-        gp.shadowOpacity = glass.shadowOpacity * 0.35f;
-        gp.button = true;
-        gp.hovered = hot;
-        comp.drawLiquidGlass(r, gp);
-        comp.drawRect(r, float(r.h) * 0.5f, Color{0.f, 0.f, 0.f, 1.f}, 0.18f * alpha);
-    } else {
-        comp.drawAcrylic(r, float(r.h) * 0.5f, theme::kTaskbarTint,
-                         theme::kTaskbarTintOpacity + (hot ? 0.06f : 0.f),
-                         theme::kShellLine, alpha, theme::kTaskbarSaturate);
-    }
+    (void)liquidGlass;
+    // Always the shell's liquid glass shader (the same GlassSettings tuned in
+    // Settings), never the switcher's own acrylic fallback.
+    LiquidGlassParams gp;
+    gp.blurAmount = glass.blur;
+    gp.refraction = glass.refraction;
+    gp.chromAberration = glass.chromAberration;
+    gp.edgeHighlight = glass.edgeHighlight;
+    gp.specular = glass.specular;
+    gp.fresnel = glass.fresnel;
+    gp.zRadius = glass.zRadius;
+    gp.saturation = glass.saturation;
+    gp.brightness = glass.brightness;
+    gp.cornerRadius = float(r.h) * 0.5f;
+    gp.opacity = alpha;
+    gp.shadowOpacity = glass.shadowOpacity * 0.35f;
+    gp.button = true;
+    gp.hovered = hot;
+    comp.drawLiquidGlass(r, gp);
 }
 
 void WallpaperSwitcher::drawPill(Compositor& comp, const Rect& r, bool hot, bool liquidGlass,
                                  const GlassSettings& glass, float alpha) {
-    if (liquidGlass) {
-        LiquidGlassParams gp;
-        gp.blurAmount = glass.blur;
-        gp.refraction = glass.refraction;
-        gp.chromAberration = glass.chromAberration;
-        gp.edgeHighlight = glass.edgeHighlight;
-        gp.specular = glass.specular;
-        gp.fresnel = glass.fresnel;
-        gp.zRadius = glass.zRadius;
-        gp.saturation = glass.saturation;
-        gp.brightness = glass.brightness;
-        gp.cornerRadius = float(r.h) * 0.5f;
-        gp.opacity = alpha;
-        gp.shadowOpacity = glass.shadowOpacity * 0.40f;
-        gp.button = true;
-        gp.hovered = hot;
-        comp.drawLiquidGlass(r, gp);
-        comp.drawRect(r, float(r.h) * 0.5f, Color{0.f, 0.f, 0.f, 1.f}, 0.16f * alpha);
-    } else {
-        comp.drawAcrylic(r, float(r.h) * 0.5f, theme::kTaskbarTint,
-                         theme::kTaskbarTintOpacity + (hot ? 0.06f : 0.f),
-                         theme::kShellLine, alpha, theme::kTaskbarSaturate);
-    }
+    (void)liquidGlass;
+    LiquidGlassParams gp;
+    gp.blurAmount = glass.blur;
+    gp.refraction = glass.refraction;
+    gp.chromAberration = glass.chromAberration;
+    gp.edgeHighlight = glass.edgeHighlight;
+    gp.specular = glass.specular;
+    gp.fresnel = glass.fresnel;
+    gp.zRadius = glass.zRadius;
+    gp.saturation = glass.saturation;
+    gp.brightness = glass.brightness;
+    gp.cornerRadius = float(r.h) * 0.5f;
+    gp.opacity = alpha;
+    gp.shadowOpacity = glass.shadowOpacity * 0.40f;
+    gp.button = true;
+    gp.hovered = hot;
+    comp.drawLiquidGlass(r, gp);
 }
 
 void WallpaperSwitcher::drawCloseGlyph(Compositor& comp, const Rect& r, const Color& c,
@@ -828,16 +947,14 @@ void WallpaperSwitcher::drawPlusGlyph(Compositor& comp, const Rect& r, const Col
     comp.drawRect(Rect{cx - th / 2, cy - len / 2, th, len}, float(th) * 0.5f, c, alpha);
 }
 
-void WallpaperSwitcher::drawHeart(Compositor& comp, const Rect& r, const Color& c,
-                                  float alpha) {
-    // Two lobes and a rotated square: the classic heart, drawn from the shell's
-    // primitives so it does not depend on a symbol font being installed.
+void WallpaperSwitcher::drawEditGlyph(Compositor& comp, const Rect& r, const Color& c,
+                                      float alpha) {
+    // A diagonal pencil: body from lower-left to upper-right plus a pointed tip.
     const int cx = r.x + r.w / 2, cy = r.y + r.h / 2;
-    const int lobeR = std::max(3, int(double(r.w) * 0.13));
-    const int side = lobeR * 2;
-    comp.drawRect(Rect{cx - lobeR * 2, cy - lobeR * 2, side, side}, float(lobeR), c, alpha);
-    comp.drawRect(Rect{cx, cy - lobeR * 2, side, side}, float(lobeR), c, alpha);
-    comp.drawRectRotated(cx, cy, side, side, 0.785398f, 2.f, c, alpha);
+    const int len = int(double(r.w) * 0.44);
+    const int th = std::max(3, int(double(r.w) * 0.11));
+    comp.drawRectRotated(cx + 2, cy - 2, len, th, -0.785398f, float(th) * 0.35f, c, alpha);
+    comp.drawRectRotated(cx - len / 3, cy + len / 3, th * 2, th * 2, -0.785398f, 1.f, c, alpha);
 }
 
 void WallpaperSwitcher::drawTrash(Compositor& comp, const Rect& r, const Color& c,
@@ -903,55 +1020,137 @@ void WallpaperSwitcher::draw(Compositor& comp, Text& text, int screenW, int scre
     drawCircleButton(comp, closeRect_, hoverButton_ == 0, liquidGlass, glass, a);
     drawCloseGlyph(comp, closeRect_, ink, a);
 
-    const std::string addLabel = i18n::tr("Add");
+    const bool galleryVisible = gallery_ || galleryAnim_ > 0.001;
+    const float g = float(easeOutCubic(clamp01(galleryAnim_)));
+    const float ga = a * g;
+    const int gRise = int((1.0f - g) * 24.0f);
+    const std::string addLabel = galleryVisible ? i18n::tr("Back") : i18n::tr("Add");
     const int addTextW = measure(addLabel, 13, Weight::Medium);
-    const int addW = std::max(96, addTextW + 58);
+    const int addW = std::max(96, addTextW + (galleryVisible ? 36 : 58));
     addRect_ = Rect{W - 28 - addW, 26 + rise, addW, 44};
     drawPill(comp, addRect_, hoverButton_ == 1, liquidGlass, glass, a);
-    const Rect addIcon{addRect_.x + 16, addRect_.y + 12, 20, 20};
-    drawPlusGlyph(comp, addIcon, ink, a);
     const TextTex addTex = text.get(addLabel, 13, Weight::Medium);
-    if (addTex.tex)
-        comp.drawText(addTex, Rect{addIcon.right() + 8,
-                                   addRect_.y + (addRect_.h - addTex.h) / 2, addTex.w,
-                                   addTex.h},
-                      ink, a);
+    if (galleryVisible) {
+        if (addTex.tex)
+            comp.drawText(addTex,
+                          Rect{addRect_.x + (addRect_.w - addTex.w) / 2,
+                               addRect_.y + (addRect_.h - addTex.h) / 2, addTex.w,
+                               addTex.h},
+                          ink, a);
+    } else {
+        const Rect addIcon{addRect_.x + 16, addRect_.y + 12, 20, 20};
+        drawPlusGlyph(comp, addIcon, ink, a);
+        if (addTex.tex)
+            comp.drawText(addTex, Rect{addIcon.right() + 8,
+                                       addRect_.y + (addRect_.h - addTex.h) / 2,
+                                       addTex.w, addTex.h},
+                          ink, a);
+    }
 
-    centered(i18n::tr("Wallpapers"), 22, Weight::Bold, ink, W / 2, 48 + rise, a);
+    centered(galleryVisible ? i18n::tr("Wallpaper Gallery") : i18n::tr("Wallpapers"), 22,
+             Weight::Bold, ink, W / 2, 48 + rise, a);
 
-    // ---- filters
-    const std::string allLabel = i18n::tr("All");
-    const std::string favLabel = i18n::tr("Favorites");
-    const int allW = std::max(58, measure(allLabel, 13, Weight::Medium) + 34);
-    const int favW = std::max(88, measure(favLabel, 13, Weight::Medium) + 34);
-    const int gap = 8;
-    const int filtersW = allW + gap + favW;
-    const int fy = 84 + rise;
-    allRect_ = Rect{W / 2 - filtersW / 2, fy, allW, 34};
-    favRect_ = Rect{allRect_.right() + gap, fy, favW, 34};
+    if (galleryVisible) {
+        // ---- wallpaper gallery: a scrollable grid of every picture the shell
+        // can find, opening a click straight into the library and carousel.
+        const int cols = galleryColumns(W);
+        const int margin = 44;
+        const int top = 112 + gRise;
+        const int bottom = H - 36 + gRise;
+        const int gap = 16;
+        const int cellW = (W - 2 * margin - gap * (cols - 1)) / cols;
+        const int cellH = std::max(90, cellW * 9 / 16);
+        const int rowStride = cellH + gap;
+        const int n = int(galleryPaths_.size());
+        const int rows = (n + cols - 1) / cols;
+        const int contentH = rows > 0 ? rows * rowStride - gap : 0;
+        const int viewH = std::max(100, bottom - top);
+        galleryMaxScroll_ = std::max(0, contentH - viewH);
+        galleryScroll_ = clampi(galleryScroll_, 0, galleryMaxScroll_);
+        galleryRects_.assign(galleryPaths_.size(), Rect{0, 0, 0, 0});
 
-    drawPill(comp, allRect_, hoverButton_ == 5, liquidGlass, glass, a);
-    if (!favoriteOnly_)
-        comp.drawRect(allRect_, 17.f, white, 0.20f * a);
-    centered(allLabel, 13, Weight::Medium, favoriteOnly_ ? ink : white, allRect_.x + allRect_.w / 2,
-             allRect_.y + allRect_.h / 2, a);
-    drawPill(comp, favRect_, hoverButton_ == 6, liquidGlass, glass, a);
-    if (favoriteOnly_)
-        comp.drawRect(favRect_, 17.f, white, 0.20f * a);
-    centered(favLabel, 13, Weight::Medium, favoriteOnly_ ? white : ink,
-             favRect_.x + favRect_.w / 2, favRect_.y + favRect_.h / 2, a);
+        if (galleryPaths_.empty()) {
+            centered(i18n::tr("No wallpapers found"), 20, Weight::Bold, ink, W / 2,
+                     top + viewH / 2 - 10, ga);
+            centered(i18n::tr("Add pictures to Pictures, Downloads or the wallpapers folder."),
+                     13, Weight::Regular, muted, W / 2, top + viewH / 2 + 22, ga);
+        }
+
+        const double now = nowMs();
+        for (int i = 0; i < n; ++i) {
+            const int col = i % cols;
+            const int row = i / cols;
+            const Rect r{margin + col * (cellW + gap), top + row * rowStride - galleryScroll_,
+                         cellW, cellH};
+            if (r.y + r.h < top - 2 || r.y > bottom + 2) continue;
+            galleryRects_[size_t(i)] = r;
+            const float radius = 14.f;
+            const bool hot = hoverGallery_ == i;
+            if (hot) comp.drawRect(r.inflated(3), radius + 3.f, white, 0.78f * ga);
+
+            const std::string& path = galleryPaths_[size_t(i)];
+            const Thumb* th = thumbFor(path);
+            if (th && th->loaded && th->tex && th->w > 0 && th->h > 0) {
+                float u0 = 0.f, v0 = 0.f, u1 = 1.f, v1 = 1.f;
+                const float srcAspect = float(th->w) / float(th->h);
+                const float dstAspect = float(r.w) / float(std::max(1, r.h));
+                if (srcAspect > dstAspect) {
+                    const float frac = dstAspect / srcAspect;
+                    u0 = (1.f - frac) * 0.5f;
+                    u1 = 1.f - u0;
+                } else if (srcAspect < dstAspect) {
+                    const float frac = srcAspect / dstAspect;
+                    v0 = (1.f - frac) * 0.5f;
+                    v1 = 1.f - v0;
+                }
+                comp.drawTexUV(th->tex, r, u0, v0, u1, v1, radius, white, ga, true, false);
+            } else {
+                comp.drawGradient(r, radius, rgb(0x2A2A30), rgb(0x121216), ga);
+                const float pulse =
+                    0.30f + 0.18f * float(0.5 + 0.5 * std::sin(now / 420.0 + i));
+                comp.drawRect(r.inflated(-r.w / 6), radius * 0.8f, white, pulse * ga);
+            }
+
+            const bool inLibrary = std::any_of(
+                entries_.begin(), entries_.end(),
+                [&](const Entry& e) { return e.path == path; });
+            if (inLibrary) {
+                const int cx = r.x + r.w - 20, cy = r.y + 20;
+                comp.drawRect(Rect{cx - 11, cy - 11, 22, 22}, 11.f,
+                              Color{0.f, 0.f, 0.f, 0.55f}, ga);
+                drawCheck(comp, Rect{cx - 7, cy - 7, 14, 14}, white, ga * 0.95f);
+            }
+        }
+
+        if (galleryMaxScroll_ > 0) {
+            const int trackX = W - 20, trackW = 4;
+            const int thumbH = std::max(30, viewH * viewH / std::max(1, contentH));
+            const int thumbY = top + (viewH - thumbH) * galleryScroll_ /
+                                          std::max(1, galleryMaxScroll_);
+            comp.drawRect(Rect{trackX, top, trackW, viewH}, 2.f, white, 0.14f * ga);
+            comp.drawRect(Rect{trackX, thumbY, trackW, thumbH}, 2.f, white, 0.55f * ga);
+        }
+
+        if (!toast_.empty() && nowMs() < toastUntil_) {
+            const double left = (toastUntil_ - nowMs()) / 2400.0;
+            const float ta = float(std::clamp(left * 3.0, 0.0, 1.0));
+            const int tw = measure(toast_, 12, Weight::Medium) + 36;
+            const int th = 34;
+            const Rect r{W / 2 - tw / 2, H - 70 - 52, tw, th};
+            comp.drawAcrylic(r, float(th) * 0.5f, theme::kTaskbarTint, 0.90f,
+                             theme::kShellLine, a * ta, theme::kTaskbarSaturate);
+            centered(toast_, 12, Weight::Medium, ink, W / 2, r.y + th / 2, a * ta);
+        }
+        return;
+    }
 
     const Metrics m = metricsFor(W, H);
 
     // ---- the carousel
     if (shown_.empty()) {
-        const std::string title = favoriteOnly_ ? i18n::tr("No favorites yet")
-                                                : i18n::tr("No wallpapers yet");
-        const std::string sub = favoriteOnly_
-                                    ? i18n::tr("Tap the heart on a wallpaper to keep it here.")
-                                    : i18n::tr("Use Add to bring pictures into the library.");
-        centered(title, 22, Weight::Bold, ink, W / 2, m.centerY - 8, a);
-        centered(sub, 13, Weight::Regular, muted, W / 2, m.centerY + 24, a);
+        centered(i18n::tr("No wallpapers yet"), 22, Weight::Bold, ink, W / 2, m.centerY - 8, a);
+        centered(i18n::tr("Use Add to bring pictures into the library."), 13, Weight::Regular, muted,
+                 W / 2, m.centerY + 24, a);
     } else {
         int first = 0, last = -1;
         visibleRange(W, &first, &last);
@@ -964,7 +1163,6 @@ void WallpaperSwitcher::draw(Compositor& comp, Text& text, int screenW, int scre
         std::sort(order.begin(), order.end(),
                   [](const auto& a, const auto& b) { return a.first > b.first; });
 
-        const double now = nowMs();
         for (const auto& item : order) {
             const int i = item.second;
             const double dc = item.first;
@@ -982,11 +1180,6 @@ void WallpaperSwitcher::draw(Compositor& comp, Text& text, int screenW, int scre
                               Color{0.f, 0.f, 0.f, 1.f},
                               0.16f * alpha * (1.f - t) * (1.f - t));
             }
-            if (sel) {
-                // A crisp white rim, the watchOS "this is the face" highlight.
-                comp.drawRect(r.inflated(3), radius + 3.f, white, 0.72f * a);
-            }
-
             const Entry& e = entries_[size_t(shown_[size_t(i)])];
             const Thumb* th = thumbFor(e.path);
             if (th && th->loaded && th->tex && th->w > 0 && th->h > 0) {
@@ -1005,9 +1198,6 @@ void WallpaperSwitcher::draw(Compositor& comp, Text& text, int screenW, int scre
                 comp.drawTexUV(th->tex, r, u0, v0, u1, v1, radius, white, alpha, true, false);
             } else {
                 comp.drawGradient(r, radius, rgb(0x2A2A30), rgb(0x121216), alpha);
-                const float pulse =
-                    0.30f + 0.18f * float(0.5 + 0.5 * std::sin(now / 420.0 + i));
-                comp.drawRect(r.inflated(-r.w / 5), radius * 0.8f, white, pulse * alpha);
             }
 
             if (!sel) {
@@ -1015,9 +1205,6 @@ void WallpaperSwitcher::draw(Compositor& comp, Text& text, int screenW, int scre
                 comp.drawRect(r, radius, Color{0.f, 0.f, 0.f, 1.f},
                               0.30f * float(std::min(1.0, dc)) * a);
             } else {
-                // A whisper of a sheen so the centre reads as lit glass.
-                comp.drawRect(Rect{r.x, r.y, r.w, r.h / 2}, radius,
-                              Color{1.f, 1.f, 1.f, 1.f}, 0.035f * a);
                 if (!e.path.empty() && e.path == currentPath_) {
                     const int bw = 74, bh = 23;
                     const Rect badge{r.x + 12, r.y + 12, bw, bh};
@@ -1031,19 +1218,7 @@ void WallpaperSwitcher::draw(Compositor& comp, Text& text, int screenW, int scre
             }
         }
 
-        // ---- name, resolution and dots under the carousel
-        if (index_ >= 0 && index_ < int(shown_.size())) {
-            const Entry& e = entries_[size_t(shown_[size_t(index_)])];
-            const int infoY = std::min(m.centerY + m.cardH / 2 + 20, H - 150);
-            centered(e.name, 18, Weight::Medium, ink, W / 2, infoY, a);
-            const Thumb* th = thumbFor(e.path);
-            if (th && th->loaded && th->fullW > 0) {
-                const std::string res = std::to_string(th->fullW) + " \u00D7 " +
-                                        std::to_string(th->fullH);
-                centered(res, 12, Weight::Regular, muted, W / 2, infoY + 22, a);
-            }
-        }
-
+        // ---- dots under the carousel (no wallpaper name or resolution text)
         const int n = int(shown_.size());
         const int dotsY = std::min(m.centerY + m.cardH / 2 + 47, H - 112);
         const int active = clampi(int(std::lround(scroll_)), 0, std::max(0, n - 1));
@@ -1065,29 +1240,37 @@ void WallpaperSwitcher::draw(Compositor& comp, Text& text, int screenW, int scre
     }
 
     // ---- bottom controls
-    const int bottomY = H - (H < 640 ? 54 : 64);
-    const int setH = 46;
-    const int setW = std::max(184, measure(i18n::tr("Set Wallpaper"), 14, Weight::Medium) + 56);
+    const int bottomY = H - (H < 640 ? 58 : 70);
+    const int setH = 54;
+    const int setW = std::max(220, measure(i18n::tr("Set Wallpaper"), 15, Weight::Medium) + 72);
     setRect_ = Rect{W / 2 - setW / 2, bottomY, setW, setH};
-    heartRect_ = Rect{setRect_.x - 22 - 46, bottomY, 46, setH};
-    trashRect_ = Rect{setRect_.right() + 22, bottomY, 46, setH};
+    const int sideY = bottomY + (setH - 46) / 2;
+    const int editW = std::max(88, measure(i18n::tr("Edit"), 13, Weight::Medium) + 40);
+    const int deleteW = std::max(88, measure(i18n::tr("Delete"), 13, Weight::Medium) + 40);
+    editRect_ = Rect{setRect_.x - 22 - editW, sideY, editW, 46};
+    trashRect_ = Rect{setRect_.right() + 22, sideY, deleteW, 46};
 
     const bool usable = !shown_.empty();
-    drawPill(comp, setRect_, hoverButton_ == 4, liquidGlass, glass, usable ? a : 0.4f * a);
-    centered(i18n::tr("Set Wallpaper"), 14, Weight::Medium, usable ? ink : faint,
-             setRect_.x + setRect_.w / 2, setRect_.y + setRect_.h / 2, a);
+    const bool setHot = hoverButton_ == 4;
+    // The primary action is a solid blue pill, no liquid glass under it; a
+    // disabled sheet keeps it grey.
+    if (usable) {
+        const Color blue = setHot ? rgb(0x2997FF) : rgb(0x0A84FF);
+        comp.drawRect(setRect_, float(setH) * 0.5f, blue, a);
+    } else {
+        comp.drawRect(setRect_, float(setH) * 0.5f, theme::kTaskbarTint, 0.4f * a);
+    }
+    centered(i18n::tr("Set Wallpaper"), 15, Weight::Medium, usable ? white : faint,
+             setRect_.x + setRect_.w / 2, setRect_.y + setRect_.h / 2,
+             usable ? a : 0.4f * a);
 
     if (usable) {
-        drawCircleButton(comp, heartRect_, hoverButton_ == 2, liquidGlass, glass, a);
-        bool fav = false;
-        if (index_ >= 0 && index_ < int(shown_.size())) {
-            const std::string& p = entries_[size_t(shown_[size_t(index_)])].path;
-            fav = std::find(favorites_.begin(), favorites_.end(), p) != favorites_.end();
-        }
-        drawHeart(comp, heartRect_,
-                  fav ? Color{1.f, 0.37f, 0.48f, 1.f} : Color{1.f, 1.f, 1.f, 0.62f}, a);
-        drawCircleButton(comp, trashRect_, hoverButton_ == 3, liquidGlass, glass, a);
-        drawTrash(comp, trashRect_, ink, a);
+        drawPill(comp, editRect_, hoverButton_ == 2, liquidGlass, glass, a);
+        centered(i18n::tr("Edit"), 13, Weight::Medium, ink, editRect_.x + editRect_.w / 2,
+                 editRect_.y + editRect_.h / 2, a);
+        drawPill(comp, trashRect_, hoverButton_ == 3, liquidGlass, glass, a);
+        centered(i18n::tr("Delete"), 13, Weight::Medium, ink,
+                 trashRect_.x + trashRect_.w / 2, trashRect_.y + trashRect_.h / 2, a);
     }
 
     // ---- toast

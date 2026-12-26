@@ -309,12 +309,20 @@ bool saveDesktopNoOverlap(bool on);
 // or unreadable reads as on, because the option exists to turn the effect off.
 bool loadLiquidGlass();
 bool saveLiquidGlass(bool on);
+
+// The tablet-mode option: the touch-first home screen instead of the desktop.
+// Missing or unreadable reads as off, matching the desktop default.
+bool loadTabletMode();
+bool saveTabletMode(bool on);
 GlassSettings loadGlassSettings();
 bool saveGlassSettings(const GlassSettings& settings);
 // The Mayonnaise-based Settings app next to this WM binary, or empty when it
 // has not been built/installed. The legacy internal Settings remains available
 // through kLegacySettingsExec.
 std::string settingsAppPath();
+// The Mayonnaise-based File Explorer next to this WM binary, or empty when it
+// has not been built/installed. The shell uses it as the default folder app.
+std::string explorerAppPath();
 // The Mayonnaise widget gallery next to the shell binary (or from
 // $SUPERNOVA_WIDGET_GALLERY_APP), empty when it is not installed there.
 std::string widgetGalleryAppPath();

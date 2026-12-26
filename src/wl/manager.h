@@ -36,6 +36,7 @@ extern "C" {
 #include "theme.h"
 #include "util.h"
 #include "widgets.h"
+#include "wallpaper_switcher.h"
 
 // Global forward declarations: `struct wlr_output*` written inside namespace wm
 // would otherwise declare a new wm::wlr_output instead of naming wlroots'.
@@ -715,12 +716,21 @@ private:
     void beginWidgetDrag(int index, int x, int y, bool resize);
     void updateWidgetDrag(int x, int y);
     void endWidgetDrag();
+    // Desktop widget reflow: other cards move aside while one is dragged, with
+    // the same playful spring the desktop icons use.
+    void reflowDesktopWidgets(int dragged);
+    void reflowDesktopWidgetsFor(const Rect& draggedRect, int skipWidget);
+    void animateWidgetReflow(double dtMs);
     void addWidget(WidgetKind kind);
     // A card dropped from the gallery, centred on a screen point, and the
     // mailbox file the gallery hands it over in (widgets.cpp).
     void addWidgetAt(WidgetKind kind, int x, int y);
     void checkWidgetDropRequest();
     void openWidgetGallery();
+    // Long press on the desktop (or Ctrl+Alt+W) opens the Apple Watch-style
+    // wallpaper switcher; the same shared surface the X11 shell uses.
+    void openWallpaperSwitcher(const std::string& focusPath = std::string());
+    void updateDesktopLongPress();
     // A gallery drag runs here, not in the client: on Wayland a client stops
     // hearing the pointer the moment it leaves its own surface.
     bool isGalleryClient(Client* c) const;
@@ -1246,6 +1256,9 @@ private:
     int dragWidget = -1;          // widget being moved/resized, -1 when none
     bool widgetResizing = false;
     Point widgetGrab;             // pointer offset inside the widget at grab
+    std::vector<Rect> widgetDraw;            // shown rects, eased toward targets
+    std::vector<motion::Spring2> widgetPos;  // per-widget position springs
+    std::vector<Rect> widgetDragBase;        // rest positions before a drag
     Client* galleryDragClient = nullptr;
     Rect galleryDragRect;
     bool galleryDragArmed = false;
@@ -1598,6 +1611,11 @@ private:
     // Last pointer position, kept because the long press is decided on a tick
     // rather than by an event, so it needs to know where the pointer has got to.
     int pointerX = 0, pointerY = 0;
+    WallpaperSwitcher wallpaperSwitcher;
+    bool desktopLongPressArmed = false;
+    bool desktopLongPressFired = false;
+    double desktopLongPressAt = 0.0;
+    Point desktopLongPressPos;
     bool tabletEntriesBuilt = false;  // the lists survive a reorder
     bool tabletEdit = false;          // rearrange mode, entered by a long press
 
