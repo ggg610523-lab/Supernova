@@ -372,6 +372,7 @@ int Manager::run(const Options& options) {
     // Same for the palette: the shell comes up light or dark as the user left it.
     // Done before the first frame so nothing is ever painted in the wrong mode.
     theme::applyMode(loadThemeMode());
+    theme::applyAccent(loadThemeAccent());
     // The saved UI language (or the session locale on first run) is resolved
     // before any launcher names are built, so the Start menu starts translated.
     i18n::setCurrent(i18n::loadFromDisk());
@@ -504,10 +505,18 @@ void Manager::loop() {
         // result. Done after tick so the sheet's own fade has advanced.
         {
             std::string picked;
-            if (wallpaperSwitcher.takeApply(&picked)) {
+            theme::Mode pickedMode = theme::Mode::Dark;
+            uint32_t pickedAccent = 0;
+            if (wallpaperSwitcher.takeApply(&picked, &pickedMode, &pickedAccent)) {
                 std::string err;
-                if (!applyWallpaper(comp, picked, &err) && !err.empty())
-                    log("wallpaper: %s", err.c_str());
+                const bool ok = applyWallpaper(comp, picked, &err);
+                if (!ok && !err.empty()) log("wallpaper: %s", err.c_str());
+                if (ok) {
+                    theme::applyMode(pickedMode);
+                    saveThemeMode(pickedMode);
+                    theme::applyAccent(pickedAccent);
+                    saveThemeAccent(pickedAccent);
+                }
                 dirty = true;
             } else if (wallpaperSwitcher.takeReopen()) {
                 wallpaperSwitcher.open(screenW, screenH);
@@ -598,6 +607,7 @@ void Manager::loop() {
 
 void Manager::reloadSettingsFromDisk() {
     theme::applyMode(loadThemeMode());
+    theme::applyAccent(loadThemeAccent());
     const i18n::Lang lang = i18n::loadFromDisk();
     if (lang != i18n::current()) {
         i18n::setCurrent(lang);
@@ -634,6 +644,13 @@ void Manager::tickAnimations(double now) {
     // The lock/greeter screen owns the frame while it is up, and its idle path
     // watches logind's LockedHint so `loginctl lock-session` opens it.
     if (lockScreen && lockScreen->tick(now)) dirty = true;
+    if (lockScreen && lockScreen->active()) {
+        if (lockScreen->studioActive())
+            lockScreen->setSidebarPresent(lockscreenSidebar() != nullptr, now);
+        else if (!lockScreen->studioVisible())
+            lockScreen->preloadSidebar(lockscreenSidebar() != nullptr, now);
+    } else if (Client* sidebar = lockscreenSidebar(); sidebar && lockScreen)
+        closeClient(sidebar);
 
     // The home screen's long press is a timer, not an event, so it is serviced here.
     if (tabletAnim > 0.5) updateTabletLongPress();
@@ -1736,6 +1753,17 @@ void Manager::applyFrame(Client* c, bool animate) {
 void Manager::mapClient(Client* c) {
     if (!c || !c->alive) return;
     readDecorations(c);
+    // The Mayonnaise lockscreen sidebar is a frameless sheet pinned to the right
+    // edge above the lock surface, not a normal managed document window.
+    if (c->appName == "lockscreen-sidebar") {
+        c->skipTaskbar = true;
+        c->skipPager = true;
+        c->frameless = true;
+        c->captionH = 0;
+        const int w = std::clamp(int(screenW * 0.44f), 540, 640);
+        c->frame = Rect{screenW - w - 12, 12, w, screenH - 24};
+        c->restore = c->frame;
+    }
     // Redirect before the first map so the client's very first frame goes into
     // an offscreen pixmap instead of straight to the screen.
     if (!c->redirected && !c->isDock && !c->isDesktop) {
@@ -2790,6 +2818,7 @@ void Manager::openDesktopMenu(int x, int y) {
     contextItems.push_back(i18n::tr("New Folder"));
     contextItems.push_back(i18n::tr("Sort Desktop"));
     contextItems.push_back(i18n::tr("Add Widgets"));
+    contextItems.push_back(i18n::tr("Lockscreen Studio"));
     // The desktop no-overlap guard, shown as the state it is in so the row both
     // reports and flips it.
     contextItems.push_back(i18n::tr(desktopNoOverlap ? "Prevent Overlap: On"

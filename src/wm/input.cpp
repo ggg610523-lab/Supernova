@@ -368,9 +368,13 @@ void Manager::onButtonPress(XButtonEvent& ev) {
     }
 
     // The lock/greeter surface is modal above every other shell surface, with
-    // one exception: Control Centre may float over it (iOS keeps it reachable
-    // while locked), so while that panel is up it takes the pointer.
-    if (lockScreen && lockScreen->active()) {
+    // two exceptions: Control Centre may float over it, and the Mayonnaise
+    // lockscreen sidebar is a real client above the lock while customizing.
+    Client* pressSidebar =
+        (lockScreen && lockScreen->studioActive()) ? lockscreenSidebar() : nullptr;
+    const bool pressSidebarHit =
+        pressSidebar && (ev.window == pressSidebar->id || pressSidebar->frame.contains(x, y));
+    if (lockScreen && lockScreen->active() && !pressSidebarHit) {
         if (ccOpen) {
             handleOverlayPress(x, y, ev.button, ev.time);
             dirty = true;
@@ -382,16 +386,8 @@ void Manager::onButtonPress(XButtonEvent& ev) {
             dirty = true;
             return;
         }
-        // A held press on the lock clock layer becomes the wallpaper switcher,
-        // the same gesture as a long press on the desktop wallpaper.
-        if (ev.button == Button1 && lockScreen->wallpaperLongPressAllowed()) {
-            desktopLongPressArmed = true;
-            desktopLongPressFired = false;
-            desktopLongPressAt = nowMs();
-            desktopLongPressPos = Point{x, y};
-            pointerX = x;
-            pointerY = y;
-        }
+        // Long press to change the wallpaper is a home-screen gesture only;
+        // the lock screen never arms it.
         dirty = true;
         return;
     }
@@ -509,9 +505,12 @@ void Manager::onButtonRelease(XButtonEvent& ev) {
         return;
     }
     // The lock surface consumes every release while it is up, except while
-    // Control Centre is floating over it: its sliders keep tracking until the
-    // button comes up, exactly as they do on the desktop.
-    if (lockScreen && lockScreen->active()) {
+    // Control Centre or the Mayonnaise lockscreen sidebar is floating over it.
+    Client* releaseSidebar =
+        (lockScreen && lockScreen->studioActive()) ? lockscreenSidebar() : nullptr;
+    const bool releaseSidebarHit =
+        releaseSidebar && (ev.window == releaseSidebar->id || releaseSidebar->frame.contains(x, y));
+    if (lockScreen && lockScreen->active() && !releaseSidebarHit) {
         desktopLongPressArmed = false;
         if (ccOpen) {
             if (ccDrag >= 0) {
@@ -690,7 +689,11 @@ void Manager::onMotion(XMotionEvent& ev) {
         log("motion to (%d,%d) on 0x%lx mods 0x%x%s", x, y, static_cast<unsigned long>(ev.window),
             static_cast<unsigned>(ev.state), dragClient ? " [dragging]" : "");
     }
-    if (lockScreen && lockScreen->active()) {
+    Client* motionSidebar =
+        (lockScreen && lockScreen->studioActive()) ? lockscreenSidebar() : nullptr;
+    if (lockScreen && lockScreen->active() &&
+        !(motionSidebar &&
+          (ev.window == motionSidebar->id || motionSidebar->frame.contains(x, y)))) {
         // Control Centre's tiles light up under the pointer even over the lock
         // surface; everything else on the lock layer only tracks its own hover.
         if (ccOpen) updateCcHover(x, y);
@@ -698,6 +701,8 @@ void Manager::onMotion(XMotionEvent& ev) {
         dirty = true;
         return;
     }
+    // Motion over the sidebar client is its own to handle.
+    if (lockScreen && lockScreen->active()) return;
     if (settingsOpen) {
         updateSettingsHover(x, y);
         return;
@@ -893,10 +898,13 @@ void Manager::onKeyPress(XKeyEvent& ev) {
     }
     if ((mods & (ControlMask | Mod1Mask)) == (ControlMask | Mod1Mask) &&
         (sym == XK_w || sym == XK_W)) {
-        openWallpaperSwitcher();
+        // Wallpaper switching belongs to the home screen, not the lock screen.
+        if (!(lockScreen && lockScreen->active())) openWallpaperSwitcher();
         return;
     }
-    if (lockScreen && lockScreen->active()) {
+    Client* keySidebar =
+        (lockScreen && lockScreen->studioActive()) ? lockscreenSidebar() : nullptr;
+    if (lockScreen && lockScreen->active() && !keySidebar) {
         // Control Centre over the lock screen answers Escape and swallows the
         // rest, so typing cannot raise the passcode sheet behind the panel.
         if (ccOpen) {
@@ -909,6 +917,8 @@ void Manager::onKeyPress(XKeyEvent& ev) {
         if (lockScreen->handleKey(uint32_t(sym), typed, true)) dirty = true;
         return;
     }
+    // While the sidebar client is open above the lock, the keys belong to it.
+    if (lockScreen && lockScreen->active()) return;
     // Win+L is the lock shortcut on both builds. loginctl records the lock so
     // other session agents see it too; the screen is shown immediately.
     if ((mods & Mod4Mask) && (sym == XK_l || sym == XK_L)) {
@@ -1444,6 +1454,10 @@ void Manager::applyContextAction(int index) {
             openWidgetGallery();
             return;
         }
+        if (index == row++) {
+            openLockscreenStudio();
+            return;
+        }
         if (index == row++) toggleDesktopNoOverlap();
         saveDesktopLayout();
         return;
@@ -1619,6 +1633,15 @@ Client* Manager::clientAt(int x, int y) const {
         Client* c = clients[i].get();
         if (!c->managed || !c->mapped || c->minimized || c->unredirected) continue;
         if (c->frame.contains(x, y)) return c;
+    }
+    return nullptr;
+}
+
+Client* Manager::lockscreenSidebar() const {
+    for (const auto& cp : clients) {
+        Client* c = cp.get();
+        if (c->managed && c->mapped && !c->minimized && c->appName == "lockscreen-sidebar")
+            return c;
     }
     return nullptr;
 }

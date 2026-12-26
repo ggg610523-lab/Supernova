@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lockscreen Studio Sidebar
+Comment=Customize the lock screen from the right sidebar
+Exec=lockscreen-sidebar
+Icon=lockscreen-studio
+Terminal=false
+Categories=Settings;DesktopSettings;
+StartupWMClass=lockscreen-sidebar

@@ -20,6 +20,7 @@
 #include "motion.h"
 #include "theme.h"
 #include "util.h"
+#include "watchmotion.h"
 
 namespace wm {
 
@@ -53,8 +54,10 @@ public:
     bool open(int screenW, int screenH, const std::string& focusPath = std::string());
     void close();
 
-    // The wallpaper a click/Enter chose, handed to the manager exactly once.
-    bool takeApply(std::string* path);
+    // The theme a click/Enter chose (wallpaper, palette mode and accent),
+    // handed to the manager exactly once.
+    bool takeApply(std::string* path, theme::Mode* mode = nullptr,
+                   uint32_t* accent = nullptr);
     // The Add picker wrote a selection; the manager reopens the sheet for it.
     bool takeReopen();
 
@@ -79,8 +82,11 @@ public:
 private:
     struct Entry {
         std::string path;
-        std::string name;      // human readable, no extension
+        std::string name;      // theme name, human readable
         bool bundled = false;
+        theme::Mode mode = theme::Mode::Dark;
+        uint32_t accent = 0x4CC2FF;
+        uint32_t palette[3] = {0x0A84FF, 0x5E5CE6, 0x32D74B};
     };
     struct Thumb {
         unsigned int tex = 0;
@@ -136,7 +142,7 @@ private:
     bool open_ = false;
     bool closing_ = false;
     double openAnim_ = 0.0;
-    motion::Spring openSpring_;
+    WatchMotion openMotion_;
 
     // Pointer gesture.
     bool dragArmed_ = false;
@@ -152,6 +158,8 @@ private:
     int hoverCard_ = -1;
 
     std::string pendingApply_;
+    theme::Mode pendingMode_ = theme::Mode::Dark;
+    uint32_t pendingAccent_ = 0x4CC2FF;
     std::string selectPath_;
     bool reopen_ = false;
     bool addPending_ = false;

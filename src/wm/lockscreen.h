@@ -64,19 +64,34 @@ public:
     // Returns true once per press and clears the request.
     bool takeControlCentreRequest();
 
-    // True while the clock layer is showing and no control owns the pointer, so
-    // a held press can open the wallpaper switcher over the lock surface.
-    bool wallpaperLongPressAllowed() const;
     // Forgets a press the lockscreen was tracking (the hold became a gesture).
     void cancelPointerPress();
+
+    // Lockscreen Studio animation state, also used by the shell to animate the
+    // Mayonnaise sidebar client with the same spring as the preview card.
+    bool studioActive() const;
+    // True while the studio surface (backdrop, preview card and sidebar) is on
+    // screen, including its close transition.
+    bool studioVisible() const;
+    float studioAnimProgress() const;
+    // Progress of the Mayonnaise sidebar's own slide-in, started when the
+    // sidebar window first maps.
+    float studioSidebarProgress() const;
+    // Called each tick while the studio is open. If the Mayonnaise sidebar
+    // closes itself, the shell starts the normal studio close transition.
+    void setSidebarPresent(bool present, double nowMs);
+    // Keeps the Mayonnaise sidebar started and mapped, but hidden, while the
+    // lock screen is up so Customize opens it without an app launch delay.
+    void preloadSidebar(bool present, double nowMs);
 
     // `liquidGlass` and `glass` come from the shell so the passcode keypad uses
     // the same glass shader (and the same tuned values) as every other control.
     void draw(Compositor& comp, Text& text, IconStore& icons, int screenW, int screenH,
               bool tablet, bool liquidGlass, const GlassSettings& glass);
 
-private:
     struct Impl;
+
+private:
     std::unique_ptr<Impl> impl_;
 };
 

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Lockscreen Studio
+GenericName=Lock Screen Customization
+Comment=Customize the lock screen wallpaper, clock, widgets and effects
+Exec=lockscreen-studio
+Icon=lockscreen-studio
+Terminal=false
+StartupNotify=true
+StartupWMClass=lockscreen-studio
+Categories=Utility;DesktopSettings;
+Keywords=lockscreen;lock;screen;wallpaper;clock;customize;widgets;studio;

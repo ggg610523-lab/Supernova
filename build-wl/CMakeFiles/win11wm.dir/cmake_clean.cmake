@@ -18,6 +18,8 @@ file(REMOVE_RECURSE
   "CMakeFiles/win11wm.dir/src/wm/imageload.cpp.o.d"
   "CMakeFiles/win11wm.dir/src/wm/input.cpp.o"
   "CMakeFiles/win11wm.dir/src/wm/input.cpp.o.d"
+  "CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o"
+  "CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o.d"
   "CMakeFiles/win11wm.dir/src/wm/lockscreen.cpp.o"
   "CMakeFiles/win11wm.dir/src/wm/lockscreen.cpp.o.d"
   "CMakeFiles/win11wm.dir/src/wm/manager.cpp.o"

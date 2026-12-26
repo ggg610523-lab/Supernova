@@ -59,6 +59,11 @@ endif()
 
 if(NOT CMAKE_INSTALL_LOCAL_ONLY)
   # Include the install script for the subdirectory.
+  include("/home/build-01/Supernova/build-wl/apps/lockscreen_studio/cmake_install.cmake")
+endif()
+
+if(NOT CMAKE_INSTALL_LOCAL_ONLY)
+  # Include the install script for the subdirectory.
   include("/home/build-01/Supernova/build-wl/apps/notify_test/cmake_install.cmake")
 endif()
 

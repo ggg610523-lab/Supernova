@@ -395,6 +395,8 @@ private:
     Rect snapGeometry(int zone) const;
     Rect workArea() const;
     void placeNewClient(Client* c);
+    // Pins the Mayonnaise lockscreen sidebar to the right edge, frameless.
+    void placeLockscreenSidebar(Client* c);
     void toggleShowDesktop();
     void updateFullscreenRedirection();
     void activateTaskbarItem(Client* c);
@@ -483,6 +485,8 @@ private:
     // The top-most managed client whose frame contains the point (chrome areas
     // only: client content is not ours to hit test).
     Client* clientAt(int x, int y) const;
+    // The Mayonnaise lockscreen sidebar client, if it is currently open.
+    Client* lockscreenSidebar() const;
     int  snapZoneFor(int x, int y) const;
     void openAltTab(bool backward);
     void applyContextAction(int index);
@@ -727,6 +731,7 @@ private:
     void addWidgetAt(WidgetKind kind, int x, int y);
     void checkWidgetDropRequest();
     void openWidgetGallery();
+    void openLockscreenStudio();
     // Long press on the desktop (or Ctrl+Alt+W) opens the Apple Watch-style
     // wallpaper switcher; the same shared surface the X11 shell uses.
     void openWallpaperSwitcher(const std::string& focusPath = std::string());

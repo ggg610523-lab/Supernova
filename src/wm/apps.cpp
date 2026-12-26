@@ -1008,6 +1008,28 @@ void saveThemeMode(theme::Mode m) {
     log("saved theme mode %s to %s", word.c_str(), path.c_str());
 }
 
+uint32_t loadThemeAccent() {
+    const std::string path = configFile("theme-accent");
+    if (path.empty()) return 0;
+    std::ifstream in(path);
+    std::string text;
+    if (!(in >> text)) return 0;
+    if (!text.empty() && text[0] == '#') text.erase(text.begin());
+    if (text.empty()) return 0;
+    char* end = nullptr;
+    const unsigned long v = std::strtoul(text.c_str(), &end, 16);
+    if (end == text.c_str() || *end != '\0' || v > 0xFFFFFFul) return 0;
+    return uint32_t(v & 0xFFFFFFu);
+}
+
+void saveThemeAccent(uint32_t hex) {
+    const std::string path = configFile("theme-accent");
+    if (path.empty()) return;
+    char buf[16] = {};
+    std::snprintf(buf, sizeof buf, "%06X\n", hex & 0xFFFFFFu);
+    writeFileAtomicImpl(path, buf);
+}
+
 // The wallpaper path the WM should bake: the first token of configFile
 // ("wallpaper"), or empty when there is no file. A hand-written absolute path
 // is exactly the contract; nothing here validates it beyond being non-empty,
@@ -1552,6 +1574,49 @@ std::string widgetGalleryAppPath() {
             if (access(beside.c_str(), X_OK) == 0) return beside;
             // In a development build the gallery keeps its app subdirectory.
             const std::string nested = path + "apps/widget_gallery/widget-gallery";
+            if (access(nested.c_str(), X_OK) == 0) return nested;
+        }
+    }
+    return {};
+}
+
+std::string lockscreenStudioAppPath() {
+    if (const char* env = std::getenv("SUPERNOVA_LOCKSCREEN_STUDIO_APP")) {
+        if (env[0] != '\0' && access(env, X_OK) == 0) return env;
+    }
+    char exe[4096];
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        std::string path(exe);
+        const size_t slash = path.find_last_of('/');
+        if (slash != std::string::npos) {
+            path.resize(slash + 1);
+            const std::string beside = path + "lockscreen-studio";
+            if (access(beside.c_str(), X_OK) == 0) return beside;
+            // In a development build the studio keeps its app subdirectory.
+            const std::string nested = path + "apps/lockscreen_studio/lockscreen-studio";
+            if (access(nested.c_str(), X_OK) == 0) return nested;
+        }
+    }
+    return {};
+}
+
+std::string lockscreenSidebarAppPath() {
+    if (const char* env = std::getenv("SUPERNOVA_LOCKSCREEN_SIDEBAR_APP")) {
+        if (env[0] != '\0' && access(env, X_OK) == 0) return env;
+    }
+    char exe[4096];
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        std::string path(exe);
+        const size_t slash = path.find_last_of('/');
+        if (slash != std::string::npos) {
+            path.resize(slash + 1);
+            const std::string beside = path + "lockscreen-sidebar";
+            if (access(beside.c_str(), X_OK) == 0) return beside;
+            const std::string nested = path + "apps/lockscreen_sidebar/lockscreen-sidebar";
             if (access(nested.c_str(), X_OK) == 0) return nested;
         }
     }

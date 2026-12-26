@@ -411,6 +411,8 @@ private:
     // The top-most managed client whose frame contains the point (chrome areas
     // only: client content is not ours to hit test).
     Client* clientAt(int x, int y) const;
+    // The Mayonnaise lockscreen sidebar client, if it is currently open.
+    Client* lockscreenSidebar() const;
     int  snapZoneFor(int x, int y) const;
     void openAltTab(bool backward);
     void applyContextAction(int index);
@@ -634,6 +636,8 @@ private:
     void checkWidgetDropRequest();
     // Launches the Mayonnaise widget gallery (apps/widget_gallery).
     void openWidgetGallery();
+    // Launches the Mayonnaise lockscreen studio (apps/lockscreen_studio).
+    void openLockscreenStudio();
     void removeWidget(int index);
 
     // ---- Smart Apps folder widget (smartapps.cpp)

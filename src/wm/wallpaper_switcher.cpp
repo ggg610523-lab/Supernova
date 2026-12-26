@@ -93,6 +93,34 @@ std::string prettyName(const std::string& path) {
     return base;
 }
 
+// Curated desktop theme palettes. A theme is a wallpaper plus a stable
+// accent, a three-colour palette and a light/dark mode, derived from its path
+// so the same picture always comes back as the same theme across restarts.
+struct ThemePalette {
+    uint32_t accent;
+    uint32_t swatch[3];
+    bool light;
+};
+constexpr ThemePalette kThemePalettes[] = {
+    {0x4CC2FF, {0x0A84FF, 0x5E5CE6, 0x32D74B}, false},  // Supernova Blue
+    {0xFF9F0A, {0xFF9F0A, 0xFF375F, 0xBF5AF2}, false},  // Ember
+    {0x30D158, {0x30D158, 0x64D2FF, 0x0A84FF}, false},  // Forest
+    {0xBF5AF2, {0xBF5AF2, 0xFF375F, 0xFFD60A}, false},  // Violet
+    {0x0A84FF, {0x0A84FF, 0x64D2FF, 0xE5E5EA}, true},   // Daylight
+    {0xFFD60A, {0xFFD60A, 0xFF9F0A, 0xFF453A}, true},   // Sandstone
+};
+constexpr int kThemePaletteCount = int(sizeof(kThemePalettes) / sizeof(kThemePalettes[0]));
+
+const ThemePalette& themePaletteFor(const std::string& path, bool bundled) {
+    if (bundled) return kThemePalettes[0];
+    uint32_t h = 2166136261u;
+    for (unsigned char c : path) {
+        h ^= c;
+        h *= 16777619u;
+    }
+    return kThemePalettes[1 + (h % uint32_t(kThemePaletteCount - 1))];
+}
+
 std::string shellQuote(const std::string& s) {
     std::string out = "'";
     for (char c : s) {
@@ -192,6 +220,10 @@ void WallpaperSwitcher::refresh() {
         e.path = path;
         e.bundled = path == bundledPath_;
         e.name = e.bundled ? i18n::tr("Supernova") : prettyName(path);
+        const ThemePalette& pal = themePaletteFor(path, e.bundled);
+        e.mode = pal.light ? theme::Mode::Light : theme::Mode::Dark;
+        e.accent = pal.accent;
+        for (int k = 0; k < 3; ++k) e.palette[k] = pal.swatch[k];
         entries_.push_back(std::move(e));
     }
     shown_.clear();
@@ -269,7 +301,7 @@ bool WallpaperSwitcher::open(int screenW, int screenH, const std::string& focusP
     open_ = true;
     closing_ = false;
     openAnim_ = 0.0;
-    openSpring_.adopt(0.0, true);
+    openMotion_.beginOpen();
     dragging_ = dragArmed_ = false;
     dragIndex_ = -1;
     dragVel_ = 0.0;
@@ -290,6 +322,7 @@ bool WallpaperSwitcher::open(int screenW, int screenH, const std::string& focusP
 void WallpaperSwitcher::close() {
     if (!open_ && openAnim_ <= 0.001) return;
     open_ = false;
+    openMotion_.beginClose();
     closing_ = true;
     gallery_ = false;
     galleryAnim_ = 0.0;
@@ -331,9 +364,12 @@ void WallpaperSwitcher::openGallery() {
     gallery_ = true;
 }
 
-bool WallpaperSwitcher::takeApply(std::string* path) {
+bool WallpaperSwitcher::takeApply(std::string* path, theme::Mode* mode,
+                                  uint32_t* accent) {
     if (pendingApply_.empty()) return false;
     if (path) *path = pendingApply_;
+    if (mode) *mode = pendingMode_;
+    if (accent) *accent = pendingAccent_;
     pendingApply_.clear();
     return true;
 }
@@ -367,13 +403,16 @@ WallpaperSwitcher::Metrics WallpaperSwitcher::metricsFor(int screenW, int screen
 Rect WallpaperSwitcher::cardRect(int i, const Metrics& m) const {
     const double d = double(i) - scroll_;
     const double dc = std::min(2.2, std::abs(d));
-    const double reveal = 0.94 + 0.06 * clamp01(openAnim_);
-    const double scale = (1.0 - std::min(0.26, dc * 0.14)) * reveal;
+    const double reveal = watchScale(openAnim_);
+    // Centre card is full size; neighbours settle at 82%.
+    double scale = (1.0 - std::min(0.18, dc * 0.18)) * reveal;
+    if (!open_ && closing_ && dc < 0.5)
+        scale += (1.0 - clamp01(openAnim_)) * 0.06;  // selected card expands away
     const int w = std::max(24, int(std::lround(double(m.cardW) * scale)));
     const int h = std::max(18, int(std::lround(double(m.cardH) * scale)));
     const int x = int(std::lround(double(m.centerX) + d * double(m.stride) - double(w) / 2.0));
     const int y = int(std::lround(double(m.centerY) + dc * 12.0 - double(h) / 2.0 +
-                                  (1.0 - clamp01(openAnim_)) * 26.0));
+                                  watchRise(openAnim_)));
     return Rect{x, y, w, h};
 }
 
@@ -582,8 +621,11 @@ bool WallpaperSwitcher::release(int x, int y) {
         }
         dragVel_ = 0.0;
     } else if (armed && dragIndex_ >= 0) {
-        // A press that never became a swipe is the tap that applies a face.
+        // A press that never became a swipe is the tap that applies a theme.
         applyIndex(dragIndex_);
+    } else if (armed) {
+        // A click on the empty backdrop dismisses the selector.
+        close();
     }
     dragIndex_ = -1;
     return true;
@@ -655,7 +697,14 @@ bool WallpaperSwitcher::key(int sym) {
 void WallpaperSwitcher::applyIndex(int i) {
     if (i < 0 || i >= int(shown_.size())) return;
     const Entry& e = entries_[size_t(shown_[size_t(i)])];
+    if (!regularFile(e.path)) {
+        showToast(i18n::tr("This wallpaper file is missing"), nowMs());
+        refresh();
+        return;
+    }
     pendingApply_ = e.path;
+    pendingMode_ = e.mode;
+    pendingAccent_ = e.accent;
     index_ = i;
     // The sheet fades onto the newly baked wallpaper; the manager applies it on
     // the same tick the path is taken.
@@ -777,18 +826,14 @@ bool WallpaperSwitcher::tick(double now, Compositor& comp, int screenW, int scre
     lastTick_ = now;
     dt = std::clamp(dt, 1.0 / 240.0, 1.0 / 30.0);
 
-    const double openTarget = open_ ? 1.0 : 0.0;
-    if (openSpring_.value != openAnim_) openSpring_.adopt(openAnim_, true);
-    if (!openSpring_.settled(openTarget)) {
-        openSpring_.configureIOS(0.40, 0.86);
-        openSpring_.step(openTarget, dt);
-        openAnim_ = clamp01(openSpring_.value);
+    if (openMotion_.step(dt)) {
+        openAnim_ = clamp01(openMotion_.progress);
         dirty = true;
-    } else if (openAnim_ != openTarget) {
-        openAnim_ = openTarget;
+    } else if (openAnim_ != (open_ ? 1.0 : 0.0)) {
+        openAnim_ = open_ ? 1.0 : 0.0;
         dirty = true;
     }
-    if (!open_ && openAnim_ <= 0.001) {
+    if (!open_ && openAnim_ <= 0.001 && openMotion_.settled()) {
         openAnim_ = 0.0;
         closing_ = false;
     }
@@ -986,7 +1031,7 @@ void WallpaperSwitcher::draw(Compositor& comp, Text& text, int screenW, int scre
     if (!active()) return;
     screenW_ = std::max(320, screenW);
     screenH_ = std::max(240, screenH);
-    const float a = float(easeOutCubic(clamp01(openAnim_)));
+    const float a = watchAlpha(openAnim_);
     if (a <= 0.001f) return;
 
     const int W = screenW_, H = screenH_;
@@ -997,10 +1042,10 @@ void WallpaperSwitcher::draw(Compositor& comp, Text& text, int screenW, int scre
 
     // A blurred, dimmed copy of the live wallpaper, not a flat grey: the sheet
     // reads as the desktop zooming back while the faces come forward.
-    comp.drawAcrylic(Rect{0, 0, W, H}, 0.f, Color{0.f, 0.f, 0.f, 1.f}, 0.68f,
+    comp.drawAcrylic(Rect{0, 0, W, H}, 0.f, Color{0.f, 0.f, 0.f, 1.f}, 0.65f,
                      Color{0.f, 0.f, 0.f, 0.f}, a, 1.12f);
-    comp.drawGradient(Rect{0, 0, W, H}, 0.f, Color{0.f, 0.f, 0.f, 0.18f},
-                      Color{0.f, 0.f, 0.f, 0.58f}, a);
+    comp.drawGradient(Rect{0, 0, W, H}, 0.f, Color{0.f, 0.f, 0.f, 0.16f},
+                      Color{0.f, 0.f, 0.f, 0.55f}, a);
 
     const auto centered = [&](const std::string& s, int px, Weight w, const Color& c, int cx,
                               int cy, float alpha) {
@@ -1168,7 +1213,7 @@ void WallpaperSwitcher::draw(Compositor& comp, Text& text, int screenW, int scre
             const double dc = item.first;
             const bool sel = dc < 0.5;
             const Rect r = cardRect(i, m);
-            const float alpha = a * float(std::max(0.0, 1.0 - dc * 0.30));
+            const float alpha = a * float(std::max(0.0, 1.0 - dc * 0.38));
             if (alpha <= 0.01f) continue;
             const float radius =
                 std::clamp(float(std::min(r.w, r.h)) * 0.085f, 14.f, 46.f);
@@ -1181,6 +1226,11 @@ void WallpaperSwitcher::draw(Compositor& comp, Text& text, int screenW, int scre
                               0.16f * alpha * (1.f - t) * (1.f - t));
             }
             const Entry& e = entries_[size_t(shown_[size_t(i)])];
+            if (sel) {
+                // A slim accent rim lifts the centred theme above its neighbours.
+                comp.drawRect(Rect{r.x - 2, r.y - 2, r.w + 4, r.h + 4}, radius + 2.0f,
+                              rgb(e.accent), 0.60f * a);
+            }
             const Thumb* th = thumbFor(e.path);
             if (th && th->loaded && th->tex && th->w > 0 && th->h > 0) {
                 float u0 = 0.f, v0 = 0.f, u1 = 1.f, v1 = 1.f;
@@ -1218,10 +1268,23 @@ void WallpaperSwitcher::draw(Compositor& comp, Text& text, int screenW, int scre
             }
         }
 
-        // ---- dots under the carousel (no wallpaper name or resolution text)
+        // ---- selected theme name, palette swatches and carousel dots
         const int n = int(shown_.size());
-        const int dotsY = std::min(m.centerY + m.cardH / 2 + 47, H - 112);
         const int active = clampi(int(std::lround(scroll_)), 0, std::max(0, n - 1));
+        if (n > 0) {
+            const Entry& ae = entries_[size_t(shown_[size_t(active)])];
+            const int nameY = std::min(m.centerY + m.cardH / 2 + 24, H - 132);
+            centered(ae.name, 14, Weight::Medium, ink, W / 2, nameY, a);
+            const int swY = nameY + 22;
+            for (int s = 0; s < 3; ++s) {
+                const int sx = W / 2 - 22 + s * 15;
+                comp.drawRect(Rect{sx - 4, swY - 4, 8, 8}, 4.f, rgb(ae.palette[s]), a * 0.95f);
+            }
+            const int mx = W / 2 + 23;
+            const Color modeCol = ae.mode == theme::Mode::Light ? rgb(0xFFFFFF) : rgb(0x8E8E93);
+            comp.drawRect(Rect{mx - 4, swY - 4, 8, 8}, 4.f, modeCol, a * 0.90f);
+        }
+        const int dotsY = std::min(m.centerY + m.cardH / 2 + 62, H - 96);
         if (n <= 12) {
             const int gapDots = 15;
             const int total = (n - 1) * gapDots;

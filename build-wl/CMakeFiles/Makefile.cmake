@@ -9,6 +9,7 @@ set(CMAKE_MAKEFILE_DEPENDS
   "CMakeCache.txt"
   "/home/build-01/Supernova/CMakeLists.txt"
   "/home/build-01/Supernova/apps/explorer/CMakeLists.txt"
+  "/home/build-01/Supernova/apps/lockscreen_studio/CMakeLists.txt"
   "/home/build-01/Supernova/apps/notify_test/CMakeLists.txt"
   "/home/build-01/Supernova/apps/widget_gallery/CMakeLists.txt"
   "CMakeFiles/3.31.8/CMakeCCompiler.cmake"
@@ -86,6 +87,7 @@ set(CMAKE_MAKEFILE_PRODUCTS
   "mayonnaise/src/CMakeFiles/CMakeDirectoryInformation.cmake"
   "apps/explorer/CMakeFiles/CMakeDirectoryInformation.cmake"
   "apps/widget_gallery/CMakeFiles/CMakeDirectoryInformation.cmake"
+  "apps/lockscreen_studio/CMakeFiles/CMakeDirectoryInformation.cmake"
   "apps/notify_test/CMakeFiles/CMakeDirectoryInformation.cmake"
   )
 
@@ -98,5 +100,6 @@ set(CMAKE_DEPEND_INFO_FILES
   "mayonnaise/src/CMakeFiles/mayonnaise.dir/DependInfo.cmake"
   "apps/explorer/CMakeFiles/explorer.dir/DependInfo.cmake"
   "apps/widget_gallery/CMakeFiles/widget-gallery.dir/DependInfo.cmake"
+  "apps/lockscreen_studio/CMakeFiles/lockscreen-studio.dir/DependInfo.cmake"
   "apps/notify_test/CMakeFiles/notify-test.dir/DependInfo.cmake"
   )

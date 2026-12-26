@@ -87,7 +87,7 @@ rebuild_cache/fast: rebuild_cache
 
 # Special rule for the target list_install_components
 list_install_components:
-	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --cyan "Available install components are: \"devel\" \"explorer\" \"notify-test\" \"widget-gallery\""
+	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --cyan "Available install components are: \"devel\" \"explorer\" \"lockscreen-studio\" \"notify-test\" \"widget-gallery\""
 .PHONY : list_install_components
 
 # Special rule for the target list_install_components
@@ -251,6 +251,19 @@ widget-gallery: cmake_check_build_system
 widget-gallery/fast:
 	$(MAKE) $(MAKESILENT) -f apps/widget_gallery/CMakeFiles/widget-gallery.dir/build.make apps/widget_gallery/CMakeFiles/widget-gallery.dir/build
 .PHONY : widget-gallery/fast
+
+#=============================================================================
+# Target rules for targets named lockscreen-studio
+
+# Build rule for target.
+lockscreen-studio: cmake_check_build_system
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 lockscreen-studio
+.PHONY : lockscreen-studio
+
+# fast build rule for target.
+lockscreen-studio/fast:
+	$(MAKE) $(MAKESILENT) -f apps/lockscreen_studio/CMakeFiles/lockscreen-studio.dir/build.make apps/lockscreen_studio/CMakeFiles/lockscreen-studio.dir/build
+.PHONY : lockscreen-studio/fast
 
 #=============================================================================
 # Target rules for targets named notify-test
@@ -934,6 +947,33 @@ src/wm/input.cpp.s:
 	$(MAKE) $(MAKESILENT) -f CMakeFiles/win11wm.dir/build.make CMakeFiles/win11wm.dir/src/wm/input.cpp.s
 .PHONY : src/wm/input.cpp.s
 
+src/wm/lockconfig.o: src/wm/lockconfig.cpp.o
+.PHONY : src/wm/lockconfig.o
+
+# target to build an object file
+src/wm/lockconfig.cpp.o:
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/win11wm.dir/build.make CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/win11wm-wl.dir/build.make CMakeFiles/win11wm-wl.dir/src/wm/lockconfig.cpp.o
+.PHONY : src/wm/lockconfig.cpp.o
+
+src/wm/lockconfig.i: src/wm/lockconfig.cpp.i
+.PHONY : src/wm/lockconfig.i
+
+# target to preprocess a source file
+src/wm/lockconfig.cpp.i:
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/win11wm.dir/build.make CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.i
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/win11wm-wl.dir/build.make CMakeFiles/win11wm-wl.dir/src/wm/lockconfig.cpp.i
+.PHONY : src/wm/lockconfig.cpp.i
+
+src/wm/lockconfig.s: src/wm/lockconfig.cpp.s
+.PHONY : src/wm/lockconfig.s
+
+# target to generate assembly for a file
+src/wm/lockconfig.cpp.s:
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/win11wm.dir/build.make CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.s
+	$(MAKE) $(MAKESILENT) -f CMakeFiles/win11wm-wl.dir/build.make CMakeFiles/win11wm-wl.dir/src/wm/lockconfig.cpp.s
+.PHONY : src/wm/lockconfig.cpp.s
+
 src/wm/lockscreen.o: src/wm/lockscreen.cpp.o
 .PHONY : src/wm/lockscreen.o
 
@@ -1292,6 +1332,7 @@ help:
 	@echo "... list_install_components"
 	@echo "... rebuild_cache"
 	@echo "... explorer"
+	@echo "... lockscreen-studio"
 	@echo "... mayonnaise"
 	@echo "... mayonnaise_glad"
 	@echo "... notify-test"
@@ -1380,6 +1421,9 @@ help:
 	@echo "... src/wm/input.o"
 	@echo "... src/wm/input.i"
 	@echo "... src/wm/input.s"
+	@echo "... src/wm/lockconfig.o"
+	@echo "... src/wm/lockconfig.i"
+	@echo "... src/wm/lockconfig.s"
 	@echo "... src/wm/lockscreen.o"
 	@echo "... src/wm/lockscreen.i"
 	@echo "... src/wm/lockscreen.s"

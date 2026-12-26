@@ -189,13 +189,30 @@ CMakeFiles/win11wm-wl.dir/src/wm/lockscreen.cpp.o: \
  /home/build-01/Supernova/src/wl/include/epoxy/gl.h \
  /usr/include/c++/14/unordered_set \
  /usr/include/c++/14/bits/unordered_set.h \
+ /home/build-01/Supernova/src/wm/imageload.h \
+ /home/build-01/Supernova/src/wm/lockconfig.h \
  /home/build-01/Supernova/src/wm/motion.h /usr/include/c++/14/algorithm \
  /usr/include/c++/14/bits/stl_algo.h \
  /usr/include/c++/14/bits/algorithmfwd.h \
  /usr/include/c++/14/bits/stl_heap.h \
  /usr/include/c++/14/bits/uniform_int_dist.h \
  /usr/include/c++/14/pstl/glue_algorithm_defs.h \
- /usr/include/xkbcommon/xkbcommon-keysyms.h /usr/include/c++/14/cstring \
- /usr/include/string.h /usr/include/strings.h /usr/include/c++/14/ctime \
- /usr/include/pwd.h /usr/include/security/pam_appl.h \
- /usr/include/security/_pam_types.h /usr/include/security/_pam_compat.h
+ /usr/include/fontconfig/fontconfig.h \
+ /usr/lib/gcc/x86_64-redhat-linux/14/include/limits.h \
+ /usr/lib/gcc/x86_64-redhat-linux/14/include/syslimits.h \
+ /usr/include/limits.h /usr/include/bits/posix1_lim.h \
+ /usr/include/bits/local_lim.h /usr/include/linux/limits.h \
+ /usr/include/bits/posix2_lim.h /usr/include/bits/xopen_lim.h \
+ /usr/include/bits/uio_lim.h /usr/include/xkbcommon/xkbcommon-keysyms.h \
+ /usr/include/c++/14/cstring /usr/include/string.h /usr/include/strings.h \
+ /usr/include/c++/14/ctime /usr/include/pwd.h \
+ /usr/include/c++/14/iterator /usr/include/c++/14/bits/stream_iterator.h \
+ /usr/include/c++/14/bits/streambuf_iterator.h \
+ /usr/include/c++/14/streambuf /usr/include/c++/14/bits/ios_base.h \
+ /usr/include/c++/14/bits/locale_classes.h \
+ /usr/include/c++/14/bits/locale_classes.tcc \
+ /usr/include/c++/14/system_error \
+ /usr/include/c++/14/x86_64-redhat-linux/bits/error_constants.h \
+ /usr/include/c++/14/stdexcept /usr/include/c++/14/bits/streambuf.tcc \
+ /usr/include/security/pam_appl.h /usr/include/security/_pam_types.h \
+ /usr/include/security/_pam_compat.h

@@ -13,6 +13,7 @@
 
 #include "i18n.h"
 #include "theme.h"
+#include "watchmotion.h"
 
 #ifdef WIN11WM_WAYLAND
 // The window geometry a client declares lives on its xdg_surface; only the
@@ -196,6 +197,9 @@ void Manager::render() {
         if (!on(kLayClients)) break;
         Client* c = cp.get();
         if (!c->mapped || c->unredirected) continue;
+        // The preloaded lockscreen sidebar is only ever painted above the lock
+        // surface while the studio is open.
+        if (c == lockscreenSidebar()) continue;
         // A minimising window stays on screen (warping into its taskbar icon)
         // until the magic-lamp animation has fully played, then it is unmapped
         // and skipped from here on.
@@ -296,6 +300,20 @@ void Manager::render() {
         // iOS keeps Control Centre reachable from the lock screen, so its panel
         // is the one shell surface allowed to sit above the lock layout.
         if (on(kLayCC) && (ccOpen || ccAnim > 0.0)) drawControlCenter();
+        // The Mayonnaise lockscreen sidebar is the one client window allowed
+        // above the lock surface while the user is customizing it. It slides in
+        // from the right on the same spring as the preview card.
+        if (Client* sidebar = lockscreenSidebar()) {
+            if (sidebar->mapped && !sidebar->minimized && lockScreen &&
+                lockScreen->studioVisible()) {
+                const Rect saved = sidebar->drawFrame;
+                const float slide = watchPanelSlide(lockScreen->studioSidebarProgress(),
+                                                    float(saved.w));
+                sidebar->drawFrame.x += int(std::lround(slide));
+                drawClientSprite(sidebar);
+                sidebar->drawFrame = saved;
+            }
+        }
     }
     // The Apple Watch-style wallpaper switcher sits above both the desktop and
     // the lock surface when it was opened from the clock layer.

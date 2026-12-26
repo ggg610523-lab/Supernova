@@ -22,6 +22,8 @@ file(REMOVE_RECURSE
   "CMakeFiles/win11wm-wl.dir/src/wm/icons.cpp.o.d"
   "CMakeFiles/win11wm-wl.dir/src/wm/imageload.cpp.o"
   "CMakeFiles/win11wm-wl.dir/src/wm/imageload.cpp.o.d"
+  "CMakeFiles/win11wm-wl.dir/src/wm/lockconfig.cpp.o"
+  "CMakeFiles/win11wm-wl.dir/src/wm/lockconfig.cpp.o.d"
   "CMakeFiles/win11wm-wl.dir/src/wm/lockscreen.cpp.o"
   "CMakeFiles/win11wm-wl.dir/src/wm/lockscreen.cpp.o.d"
   "CMakeFiles/win11wm-wl.dir/src/wm/notifications.cpp.o"

@@ -531,7 +531,10 @@ void main() {
     float inside = -sdf;
     float edge = smoothstep(maxD * 0.35, 0.0, inside);
 
-    float zR = uZRadius;
+    // Small surfaces (buttons, chips) must not put the whole bevel across
+    // their face: clamp the bevel depth to half their smaller side so the
+    // centre stays flat and the refraction only bends near the edge.
+    float zR = min(uZRadius, min(half_.x, half_.y) * 0.5);
     float e = 2.0;
     float dC = inside;
     float dR = -rrSDF(vLocalPx + vec2(e, 0.0), half_, r);

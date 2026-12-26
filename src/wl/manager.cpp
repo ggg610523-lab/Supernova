@@ -331,6 +331,7 @@ void Manager::destroyPixmap(Client* c) {
 // --------------------------------------------------------------- policy
 void Manager::mapClient(Client* c) {
     if (!c || !c->managed || c->mapped) return;
+    if (c->appName == "lockscreen-sidebar") placeLockscreenSidebar(c);
     // A client that asked for client-side decorations brings its own chrome
     // (Mayonnaise draws macOS traffic lights); take back the caption this shell
     // handed out when the decoration object appeared, before the window shows.
@@ -548,8 +549,13 @@ void Manager::onNewToplevel(struct wlr_xdg_toplevel* toplevel) {
     // The caption is only ours when the client asks us to decorate it (see the
     // xdg-decoration handler): a CSD client brings its own title bar. The
     // widget gallery is a sheet regardless: it carries its own Cancel button.
-    c->frameless = c->appName.find("widget") != std::string::npos &&
-                   c->appName.find("gallery") != std::string::npos;
+    c->frameless = (c->appName.find("widget") != std::string::npos &&
+                    c->appName.find("gallery") != std::string::npos) ||
+                   c->appName == "lockscreen-sidebar";
+    if (c->appName == "lockscreen-sidebar") {
+        c->skipTaskbar = true;
+        c->skipPager = true;
+    }
     c->captionH = (c->serverDecorated && !c->frameless) ? metrics::kCaptionH : 0;
     c->minW = 1;
     c->minH = 1;
@@ -619,6 +625,9 @@ void Manager::onNewToplevel(struct wlr_xdg_toplevel* toplevel) {
                            [](unsigned char ch) { return char(std::tolower(ch)); });
         }
         if (cl && cl->manager) {
+            if (cl->appName == "lockscreen-sidebar") {
+                cl->manager->placeLockscreenSidebar(cl);
+            }
             cl->manager->dirty = true;
             cl->manager->requestFrame();
         }
@@ -1552,6 +1561,7 @@ int Manager::run(const Options& options) {
 
     metrics::taskbarH = loadTaskbarHeight();
     theme::applyMode(loadThemeMode());
+    theme::applyAccent(loadThemeAccent());
     // Resolve the UI language before launcher names are built so the Start
     // menu and the shell's own entries start translated.
     i18n::setCurrent(i18n::loadFromDisk());
@@ -1762,6 +1772,7 @@ void Manager::updateDesktopLongPress() {
 
 void Manager::reloadSettingsFromDisk() {
     theme::applyMode(loadThemeMode());
+    theme::applyAccent(loadThemeAccent());
     const i18n::Lang lang = i18n::loadFromDisk();
     if (lang != i18n::current()) {
         i18n::setCurrent(lang);
@@ -1814,6 +1825,13 @@ bool Manager::tickAnimations(double now) {
     checkWidgetDropRequest();
 
     if (lockScreen && lockScreen->tick(now)) dirty = true;
+    if (lockScreen && lockScreen->active()) {
+        if (lockScreen->studioActive())
+            lockScreen->setSidebarPresent(lockscreenSidebar() != nullptr, now);
+        else if (!lockScreen->studioVisible())
+            lockScreen->preloadSidebar(lockscreenSidebar() != nullptr, now);
+    } else if (Client* sidebar = lockscreenSidebar(); sidebar && lockScreen)
+        closeClient(sidebar);
 
     // The Smart Apps folder keeps its own clock: the dwell that opens edit mode,
     // the board's jiggle and the springs that glide a resize.
@@ -1823,10 +1841,18 @@ bool Manager::tickAnimations(double now) {
     // result, and keep its animation running while it is up.
     {
         std::string picked;
-        if (wallpaperSwitcher.takeApply(&picked)) {
+        theme::Mode pickedMode = theme::Mode::Dark;
+        uint32_t pickedAccent = 0;
+        if (wallpaperSwitcher.takeApply(&picked, &pickedMode, &pickedAccent)) {
             std::string err;
-            if (!applyWallpaper(comp, picked, &err) && !err.empty())
-                log("wallpaper: %s", err.c_str());
+            const bool ok = applyWallpaper(comp, picked, &err);
+            if (!ok && !err.empty()) log("wallpaper: %s", err.c_str());
+            if (ok) {
+                theme::applyMode(pickedMode);
+                saveThemeMode(pickedMode);
+                theme::applyAccent(pickedAccent);
+                saveThemeAccent(pickedAccent);
+            }
             dirty = true;
         } else if (wallpaperSwitcher.takeReopen()) {
             wallpaperSwitcher.open(screenW, screenH);
@@ -2921,8 +2947,29 @@ void Manager::snapClient(Client* c, int zone) {
 
 // New windows are centred, then cascaded a little so a burst of them does not
 // land in exactly the same place. Clients that asked for a position get it.
+void Manager::placeLockscreenSidebar(Client* c) {
+    if (!c) return;
+    c->frameless = true;
+    c->skipTaskbar = true;
+    c->skipPager = true;
+    if (c->captionH > 0) {
+        c->frame.h = std::max(1, c->frame.h - c->captionH);
+        c->restore.h = std::max(1, c->restore.h - c->captionH);
+    }
+    c->captionH = 0;
+    const int w = std::clamp(int(screenW * 0.44f), 540, 640);
+    c->frame = Rect{screenW - w - 12, 12, w, screenH - 24};
+    c->restore = c->frame;
+    settleGeometry(c);
+    syncClientGeometry(c);
+}
+
 void Manager::placeNewClient(Client* c) {
     if (!c) return;
+    if (c->appName == "lockscreen-sidebar") {
+        placeLockscreenSidebar(c);
+        return;
+    }
     const Rect wa = workArea();
     Rect want = c->restore;
     if (want.w < metrics::kMinW) want.w = metrics::kMinW;
@@ -3584,6 +3631,7 @@ void Manager::openDesktopMenu(int x, int y) {
     // One Widgets row opens a submenu with the card kinds and the gallery.
     contextSubmenuRow = int(contextItems.size());
     contextItems.push_back(i18n::tr("Widgets"));
+    contextItems.push_back(i18n::tr("Lockscreen Studio"));
     // The desktop no-overlap guard, shown as the state it is in so the row both
     // reports and flips it.
     contextItems.push_back(i18n::tr(desktopNoOverlap ? "Prevent Overlap: On"

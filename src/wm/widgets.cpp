@@ -623,6 +623,23 @@ void Manager::openWidgetGallery() {
     dirty = true;
 }
 
+// Lockscreen Studio: the Mayonnaise app that edits the lock screen's wallpaper,
+// clock and widgets. It writes ~/.config/win11wm/lockscreen directly; the lock
+// screen picks the new settings up on its next poll.
+void Manager::openLockscreenStudio() {
+    closeOverlays();
+    std::string app = lockscreenStudioAppPath();
+    if (app.empty()) app = "lockscreen-studio";
+    std::string quoted = "'";
+    for (char ch : app) {
+        if (ch == '\'') quoted += "'\\''";
+        else quoted += ch;
+    }
+    quoted += "'";
+    launchApp(quoted);
+    dirty = true;
+}
+
 void Manager::removeWidget(int index) {
     if (index < 0 || index >= int(widgets.size())) return;
     // Removing a Smart Apps folder puts everything it took off the desktop back:

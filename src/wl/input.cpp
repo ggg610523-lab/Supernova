@@ -144,6 +144,26 @@ void Manager::onPointerMotion(double dx, double dy) {
     }
 
     if (lockScreen && lockScreen->active()) {
+        // The Mayonnaise lockscreen sidebar sits as a real client above the lock
+        // while customizing, so the pointer over it belongs to that client.
+        if (Client* sidebar = lockScreen->studioActive() ? lockscreenSidebar() : nullptr;
+            sidebar && sidebar->frame.contains(x, y)) {
+            struct wlr_surface* leaf = nullptr;
+            double sx = 0.0, sy = 0.0;
+            leaf = contentSurfaceAt(sidebar, x, y, &sx, &sy);
+            if (!leaf) {
+                leaf = sidebar->surface;
+                sx = double(x - sidebar->frame.x);
+                sy = double(y - sidebar->frame.y);
+            }
+            if (leaf) {
+                setPointerFocus(leaf, sx, sy);
+                wlr_seat_pointer_notify_motion(seat, nowMs32(), sx, sy);
+            }
+            dirty = true;
+            requestFrame();
+            return;
+        }
         // Control Centre floats above the lock surface (iOS keeps it reachable
         // while locked), so its tiles keep their hover while the panel is up.
         if (ccOpen) updateCcHover(x, y);
@@ -246,6 +266,31 @@ void Manager::onPointerButton(unsigned button, bool pressed, uint32_t time) {
     }
 
     if (lockScreen && lockScreen->active()) {
+        // The Mayonnaise lockscreen sidebar is a client above the lock surface.
+        Client* sidebar = lockScreen->studioActive() ? lockscreenSidebar() : nullptr;
+        if (sidebar && (sidebar->frame.contains(x, y) || (!pressed && pointerSentPress))) {
+            focusClient(sidebar, false);
+            struct wlr_surface* leaf = nullptr;
+            double sx = 0.0, sy = 0.0;
+            leaf = contentSurfaceAt(sidebar, x, y, &sx, &sy);
+            if (!leaf) {
+                leaf = sidebar->surface;
+                sx = double(x - sidebar->frame.x);
+                sy = double(y - sidebar->frame.y);
+            }
+            if (leaf) {
+                if (pressed) setPointerFocus(leaf, sx, sy);
+                pointerSentPress = pressed;
+                wlr_seat_pointer_notify_button(
+                    seat, time, evdevButton,
+                    pressed ? WL_POINTER_BUTTON_STATE_PRESSED
+                            : WL_POINTER_BUTTON_STATE_RELEASED);
+            }
+            if (pressed && leaf) handleClientPress(sidebar, x, y, button);
+            dirty = true;
+            requestFrame();
+            return;
+        }
         // Control Centre is the one shell surface above the lock screen; while
         // its panel is open it owns the pointer instead.
         if (ccOpen) {
@@ -261,14 +306,8 @@ void Manager::onPointerButton(unsigned button, bool pressed, uint32_t time) {
         }
         lockScreen->pointerButton(x, y, button, pressed);
         if (pressed && lockScreen->takeControlCentreRequest()) toggleControlCenter();
-        if (pressed && button == Button1 && lockScreen->wallpaperLongPressAllowed()) {
-            desktopLongPressArmed = true;
-            desktopLongPressFired = false;
-            desktopLongPressAt = nowMs();
-            desktopLongPressPos = Point{x, y};
-            pointerX = x;
-            pointerY = y;
-        }
+        // Long press to change the wallpaper is a home-screen gesture only;
+        // the lock screen never arms it.
         dirty = true;
         requestFrame();
         return;
@@ -373,7 +412,21 @@ void Manager::onPointerAxis(double delta) {
         requestFrame();
         return;
     }
-    if (lockScreen && lockScreen->active()) return;
+    if (lockScreen && lockScreen->active()) {
+        if (Client* sidebar = lockScreen->studioActive() ? lockscreenSidebar() : nullptr;
+            sidebar && sidebar->frame.contains(pointerX, pointerY)) {
+            if (pointerSurface)
+                wlr_seat_pointer_notify_axis(seat, nowMs32(), WL_POINTER_AXIS_VERTICAL_SCROLL,
+                                             delta, 0, WL_POINTER_AXIS_SOURCE_WHEEL,
+                                             WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL);
+            requestFrame();
+            return;
+        }
+        lockScreen->pointerButton(pointerX, pointerY, delta > 0.0 ? 4 : 5, true);
+        dirty = true;
+        requestFrame();
+        return;
+    }
     // Menus and drag sessions grabs own the pointer; send the scroll through the
     // seat so the grab (a popup's scrollable menu, a drag source) receives it.
     if (seat && seat->pointer_state.grab &&
@@ -411,10 +464,23 @@ void Manager::onKey(uint32_t keycode, uint32_t modifiers, bool pressed) {
     }
     if (pressed && (modifiers & (ControlMask | Mod1Mask)) == (ControlMask | Mod1Mask) &&
         (sym == XK_w || sym == XK_W)) {
-        openWallpaperSwitcher();
+        // Wallpaper switching belongs to the home screen, not the lock screen.
+        if (!(lockScreen && lockScreen->active())) openWallpaperSwitcher();
         return;
     }
 
+    if (lockScreen && lockScreen->active() && lockScreen->studioActive() &&
+        lockscreenSidebar()) {
+        Client* sidebar = lockscreenSidebar();
+        focusClient(sidebar, false);
+        if (focused && focused->surface) {
+            wlr_seat_set_keyboard(seat, keyboard);
+            wlr_seat_keyboard_notify_key(seat, nowMs32(), keycode,
+                                         pressed ? WL_KEYBOARD_KEY_STATE_PRESSED
+                                                 : WL_KEYBOARD_KEY_STATE_RELEASED);
+        }
+        return;
+    }
     if (lockScreen && lockScreen->active()) {
         // Control Centre over the lock screen answers Escape and swallows the
         // rest, so typing cannot raise the passcode sheet behind the panel.
@@ -1425,6 +1491,10 @@ void Manager::applyContextAction(int index) {
             openContextSubmenu();
             return;
         }
+        if (index == row++) {
+            openLockscreenStudio();
+            return;
+        }
         if (index == row++) toggleDesktopNoOverlap();
         saveDesktopLayout();
         return;
@@ -1656,6 +1726,15 @@ Client* Manager::clientAt(int x, int y) const {
         Client* c = clients[i].get();
         if (!c->managed || !c->mapped || c->minimized || c->unredirected) continue;
         if (c->frame.contains(x, y)) return c;
+    }
+    return nullptr;
+}
+
+Client* Manager::lockscreenSidebar() const {
+    for (const auto& cp : clients) {
+        Client* c = cp.get();
+        if (c->managed && c->mapped && !c->minimized && c->appName == "lockscreen-sidebar")
+            return c;
     }
     return nullptr;
 }

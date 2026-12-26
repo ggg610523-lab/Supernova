@@ -118,6 +118,11 @@ theme::Mode loadThemeMode();
 // time. Called once, when the Control Centre toggle is pressed.
 void saveThemeMode(theme::Mode m);
 
+// The accent colour chosen by the active desktop theme, stored as 0xRRGGBB.
+// Zero means the palette's built-in accent.
+uint32_t loadThemeAccent();
+void saveThemeAccent(uint32_t hex);
+
 // The wallpaper the WM bakes: "wallpaper" in the same config directory holds the
 // absolute path to the current image. Empty or missing means the bundled asset
 // (assets/wallpaper/wallpaper.png) is used. The settings app writes this file;
@@ -326,5 +331,11 @@ std::string explorerAppPath();
 // The Mayonnaise widget gallery next to the shell binary (or from
 // $SUPERNOVA_WIDGET_GALLERY_APP), empty when it is not installed there.
 std::string widgetGalleryAppPath();
+// The Mayonnaise lockscreen studio app next to the shell binary (or from
+// $SUPERNOVA_LOCKSCREEN_STUDIO_APP), empty when it is not installed there.
+std::string lockscreenStudioAppPath();
+// The Mayonnaise lockscreen sidebar next to the shell binary (or from
+// $SUPERNOVA_LOCKSCREEN_SIDEBAR_APP), empty when it is not installed there.
+std::string lockscreenSidebarAppPath();
 
 }  // namespace wm

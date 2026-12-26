@@ -17,6 +17,7 @@ set(CMAKE_DEPENDS_DEPENDENCY_FILES
   "/home/build-01/Supernova/src/wm/icons.cpp" "CMakeFiles/win11wm.dir/src/wm/icons.cpp.o" "gcc" "CMakeFiles/win11wm.dir/src/wm/icons.cpp.o.d"
   "/home/build-01/Supernova/src/wm/imageload.cpp" "CMakeFiles/win11wm.dir/src/wm/imageload.cpp.o" "gcc" "CMakeFiles/win11wm.dir/src/wm/imageload.cpp.o.d"
   "/home/build-01/Supernova/src/wm/input.cpp" "CMakeFiles/win11wm.dir/src/wm/input.cpp.o" "gcc" "CMakeFiles/win11wm.dir/src/wm/input.cpp.o.d"
+  "/home/build-01/Supernova/src/wm/lockconfig.cpp" "CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o" "gcc" "CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o.d"
   "/home/build-01/Supernova/src/wm/lockscreen.cpp" "CMakeFiles/win11wm.dir/src/wm/lockscreen.cpp.o" "gcc" "CMakeFiles/win11wm.dir/src/wm/lockscreen.cpp.o.d"
   "/home/build-01/Supernova/src/wm/manager.cpp" "CMakeFiles/win11wm.dir/src/wm/manager.cpp.o" "gcc" "CMakeFiles/win11wm.dir/src/wm/manager.cpp.o.d"
   "/home/build-01/Supernova/src/wm/notifications.cpp" "CMakeFiles/win11wm.dir/src/wm/notifications.cpp.o" "gcc" "CMakeFiles/win11wm.dir/src/wm/notifications.cpp.o.d"

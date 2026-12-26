@@ -338,10 +338,24 @@ CMakeFiles/win11wm.dir/src/wm/lockscreen.cpp.s: cmake_force
 	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green "Compiling CXX source to assembly CMakeFiles/win11wm.dir/src/wm/lockscreen.cpp.s"
 	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -S /home/build-01/Supernova/src/wm/lockscreen.cpp -o CMakeFiles/win11wm.dir/src/wm/lockscreen.cpp.s
 
+CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o: CMakeFiles/win11wm.dir/flags.make
+CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o: /home/build-01/Supernova/src/wm/lockconfig.cpp
+CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o: CMakeFiles/win11wm.dir/compiler_depend.ts
+	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --progress-dir=/home/build-01/Supernova/build-wl/CMakeFiles --progress-num=$(CMAKE_PROGRESS_20) "Building CXX object CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o"
+	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -MD -MT CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o -MF CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o.d -o CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o -c /home/build-01/Supernova/src/wm/lockconfig.cpp
+
+CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.i: cmake_force
+	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green "Preprocessing CXX source to CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.i"
+	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -E /home/build-01/Supernova/src/wm/lockconfig.cpp > CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.i
+
+CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.s: cmake_force
+	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green "Compiling CXX source to assembly CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.s"
+	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -S /home/build-01/Supernova/src/wm/lockconfig.cpp -o CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.s
+
 CMakeFiles/win11wm.dir/src/wm/i18n.cpp.o: CMakeFiles/win11wm.dir/flags.make
 CMakeFiles/win11wm.dir/src/wm/i18n.cpp.o: /home/build-01/Supernova/src/wm/i18n.cpp
 CMakeFiles/win11wm.dir/src/wm/i18n.cpp.o: CMakeFiles/win11wm.dir/compiler_depend.ts
-	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --progress-dir=/home/build-01/Supernova/build-wl/CMakeFiles --progress-num=$(CMAKE_PROGRESS_20) "Building CXX object CMakeFiles/win11wm.dir/src/wm/i18n.cpp.o"
+	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --progress-dir=/home/build-01/Supernova/build-wl/CMakeFiles --progress-num=$(CMAKE_PROGRESS_21) "Building CXX object CMakeFiles/win11wm.dir/src/wm/i18n.cpp.o"
 	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -MD -MT CMakeFiles/win11wm.dir/src/wm/i18n.cpp.o -MF CMakeFiles/win11wm.dir/src/wm/i18n.cpp.o.d -o CMakeFiles/win11wm.dir/src/wm/i18n.cpp.o -c /home/build-01/Supernova/src/wm/i18n.cpp
 
 CMakeFiles/win11wm.dir/src/wm/i18n.cpp.i: cmake_force
@@ -355,7 +369,7 @@ CMakeFiles/win11wm.dir/src/wm/i18n.cpp.s: cmake_force
 CMakeFiles/win11wm.dir/src/wm/imageload.cpp.o: CMakeFiles/win11wm.dir/flags.make
 CMakeFiles/win11wm.dir/src/wm/imageload.cpp.o: /home/build-01/Supernova/src/wm/imageload.cpp
 CMakeFiles/win11wm.dir/src/wm/imageload.cpp.o: CMakeFiles/win11wm.dir/compiler_depend.ts
-	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --progress-dir=/home/build-01/Supernova/build-wl/CMakeFiles --progress-num=$(CMAKE_PROGRESS_21) "Building CXX object CMakeFiles/win11wm.dir/src/wm/imageload.cpp.o"
+	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --progress-dir=/home/build-01/Supernova/build-wl/CMakeFiles --progress-num=$(CMAKE_PROGRESS_22) "Building CXX object CMakeFiles/win11wm.dir/src/wm/imageload.cpp.o"
 	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -MD -MT CMakeFiles/win11wm.dir/src/wm/imageload.cpp.o -MF CMakeFiles/win11wm.dir/src/wm/imageload.cpp.o.d -o CMakeFiles/win11wm.dir/src/wm/imageload.cpp.o -c /home/build-01/Supernova/src/wm/imageload.cpp
 
 CMakeFiles/win11wm.dir/src/wm/imageload.cpp.i: cmake_force
@@ -369,7 +383,7 @@ CMakeFiles/win11wm.dir/src/wm/imageload.cpp.s: cmake_force
 CMakeFiles/win11wm.dir/src/wm/wallpaper_switcher.cpp.o: CMakeFiles/win11wm.dir/flags.make
 CMakeFiles/win11wm.dir/src/wm/wallpaper_switcher.cpp.o: /home/build-01/Supernova/src/wm/wallpaper_switcher.cpp
 CMakeFiles/win11wm.dir/src/wm/wallpaper_switcher.cpp.o: CMakeFiles/win11wm.dir/compiler_depend.ts
-	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --progress-dir=/home/build-01/Supernova/build-wl/CMakeFiles --progress-num=$(CMAKE_PROGRESS_22) "Building CXX object CMakeFiles/win11wm.dir/src/wm/wallpaper_switcher.cpp.o"
+	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --progress-dir=/home/build-01/Supernova/build-wl/CMakeFiles --progress-num=$(CMAKE_PROGRESS_23) "Building CXX object CMakeFiles/win11wm.dir/src/wm/wallpaper_switcher.cpp.o"
 	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -MD -MT CMakeFiles/win11wm.dir/src/wm/wallpaper_switcher.cpp.o -MF CMakeFiles/win11wm.dir/src/wm/wallpaper_switcher.cpp.o.d -o CMakeFiles/win11wm.dir/src/wm/wallpaper_switcher.cpp.o -c /home/build-01/Supernova/src/wm/wallpaper_switcher.cpp
 
 CMakeFiles/win11wm.dir/src/wm/wallpaper_switcher.cpp.i: cmake_force
@@ -401,6 +415,7 @@ win11wm_OBJECTS = \
 "CMakeFiles/win11wm.dir/src/wm/tablet.cpp.o" \
 "CMakeFiles/win11wm.dir/src/wm/settings.cpp.o" \
 "CMakeFiles/win11wm.dir/src/wm/lockscreen.cpp.o" \
+"CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o" \
 "CMakeFiles/win11wm.dir/src/wm/i18n.cpp.o" \
 "CMakeFiles/win11wm.dir/src/wm/imageload.cpp.o" \
 "CMakeFiles/win11wm.dir/src/wm/wallpaper_switcher.cpp.o"
@@ -427,6 +442,7 @@ win11wm: CMakeFiles/win11wm.dir/src/wm/smartapps.cpp.o
 win11wm: CMakeFiles/win11wm.dir/src/wm/tablet.cpp.o
 win11wm: CMakeFiles/win11wm.dir/src/wm/settings.cpp.o
 win11wm: CMakeFiles/win11wm.dir/src/wm/lockscreen.cpp.o
+win11wm: CMakeFiles/win11wm.dir/src/wm/lockconfig.cpp.o
 win11wm: CMakeFiles/win11wm.dir/src/wm/i18n.cpp.o
 win11wm: CMakeFiles/win11wm.dir/src/wm/imageload.cpp.o
 win11wm: CMakeFiles/win11wm.dir/src/wm/wallpaper_switcher.cpp.o
@@ -451,7 +467,7 @@ win11wm: /usr/lib64/libgobject-2.0.so
 win11wm: /usr/lib64/libglib-2.0.so
 win11wm: /usr/lib64/libcairo.so
 win11wm: CMakeFiles/win11wm.dir/link.txt
-	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --bold --progress-dir=/home/build-01/Supernova/build-wl/CMakeFiles --progress-num=$(CMAKE_PROGRESS_23) "Linking CXX executable win11wm"
+	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --bold --progress-dir=/home/build-01/Supernova/build-wl/CMakeFiles --progress-num=$(CMAKE_PROGRESS_24) "Linking CXX executable win11wm"
 	$(CMAKE_COMMAND) -E cmake_link_script CMakeFiles/win11wm.dir/link.txt --verbose=$(VERBOSE)
 
 # Rule to build all files generated by this target.

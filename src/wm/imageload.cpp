@@ -8,6 +8,13 @@
 
 // Only the decoders a wallpaper library actually sees. Keeping the set small
 // keeps this translation unit out of the build's compile-time budget.
+// Mayonnaise apps already link their own stb_image implementation (image_io),
+// so the studio app compiles this file with WIN11WM_IMAGELOAD_STATIC to keep
+// these symbols local instead of clashing at link time.
+#ifdef WIN11WM_IMAGELOAD_STATIC
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_WRITE_STATIC
+#endif
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_BMP

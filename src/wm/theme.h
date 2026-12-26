@@ -127,6 +127,15 @@ inline Mode mode = Mode::Dark;
 
 inline bool isLight() { return mode == Mode::Light; }
 
+// A desktop theme may carry its own accent. Zero means the mode default.
+inline uint32_t kCustomAccent = 0;
+inline void applyCustomAccent() {
+    if (kCustomAccent == 0) return;
+    kAccent = rgb(kCustomAccent);
+    const float f = (mode == Mode::Light) ? 0.70f : 0.80f;
+    kAccentDeep = Color{kAccent.r * f, kAccent.g * f, kAccent.b * f, 1.0f};
+}
+
 // Re-points every Fluent token in one step. Windows 11's light mode is not the
 // dark palette run backwards: Mica turns into a pale warm grey, the white washes
 // that brighten dark surfaces become black washes that darken light ones (and at
@@ -179,6 +188,7 @@ inline void applyMode(Mode m) {
         kAccentRing = rgb(0x0078D4, 0.90f);
         kCardTint = rgb(0xFFFFFF, 0.85f);
         kDesktopBlur = rgb(0xFFFFFF, 0.40f);
+        applyCustomAccent();
         return;
     }
     kAccent = rgb(0x4CC2FF);
@@ -220,6 +230,14 @@ inline void applyMode(Mode m) {
     kAccentRing = rgb(0x4CC2FF, 0.90f);
     kCardTint = rgb(0x2B2B2B, 0.85f);
     kDesktopBlur = rgb(0x000000, 0.45f);
+    applyCustomAccent();
+}
+
+// Changes the shell accent while keeping the current light/dark palette.
+// Passing zero restores the palette's built-in accent.
+inline void applyAccent(uint32_t hex) {
+    kCustomAccent = hex & 0xFFFFFFu;
+    applyMode(mode);
 }
 
 // --- start menu letter tiles ----------------------------------------------

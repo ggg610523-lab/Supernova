@@ -41,6 +41,13 @@
 /home/build-01/Supernova/build-wl/apps/widget_gallery/CMakeFiles/install.dir
 /home/build-01/Supernova/build-wl/apps/widget_gallery/CMakeFiles/install/local.dir
 /home/build-01/Supernova/build-wl/apps/widget_gallery/CMakeFiles/install/strip.dir
+/home/build-01/Supernova/build-wl/apps/lockscreen_studio/CMakeFiles/lockscreen-studio.dir
+/home/build-01/Supernova/build-wl/apps/lockscreen_studio/CMakeFiles/edit_cache.dir
+/home/build-01/Supernova/build-wl/apps/lockscreen_studio/CMakeFiles/rebuild_cache.dir
+/home/build-01/Supernova/build-wl/apps/lockscreen_studio/CMakeFiles/list_install_components.dir
+/home/build-01/Supernova/build-wl/apps/lockscreen_studio/CMakeFiles/install.dir
+/home/build-01/Supernova/build-wl/apps/lockscreen_studio/CMakeFiles/install/local.dir
+/home/build-01/Supernova/build-wl/apps/lockscreen_studio/CMakeFiles/install/strip.dir
 /home/build-01/Supernova/build-wl/apps/notify_test/CMakeFiles/notify-test.dir
 /home/build-01/Supernova/build-wl/apps/notify_test/CMakeFiles/edit_cache.dir
 /home/build-01/Supernova/build-wl/apps/notify_test/CMakeFiles/rebuild_cache.dir

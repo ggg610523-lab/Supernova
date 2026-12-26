@@ -62,6 +62,7 @@ add_executable(win11wm
   src/wm/tablet.cpp
   src/wm/settings.cpp
   src/wm/lockscreen.cpp
+  src/wm/lockconfig.cpp
   src/wm/i18n.cpp
   src/wm/imageload.cpp
   src/wm/wallpaper_switcher.cpp
@@ -141,6 +142,7 @@ if(WIN11WM_BUILD_WAYLAND)
     src/wm/png.cpp
     src/wm/sysctl.cpp
     src/wm/lockscreen.cpp
+    src/wm/lockconfig.cpp
     src/wm/i18n.cpp
     src/wm/imageload.cpp
     src/wm/wallpaper_switcher.cpp
@@ -245,12 +247,32 @@ if(SUPERNOVA_BUILD_WIDGET_GALLERY AND TARGET mayonnaise::mayonnaise)
   add_subdirectory(apps/widget_gallery)
 endif()
 
+# ---------------------------------------------------------------------------
+# Lockscreen Studio -- the Mayonnaise app for the lock screen's wallpaper,
+# clock and widgets. It writes ~/.config/win11wm/lockscreen directly and the
+# shell reloads it whenever the file changes.
+option(SUPERNOVA_BUILD_LOCKSCREEN_STUDIO "Build the Mayonnaise-based lockscreen studio" ON)
+if(SUPERNOVA_BUILD_LOCKSCREEN_STUDIO AND TARGET mayonnaise::mayonnaise)
+  add_subdirectory(apps/lockscreen_studio)
+  add_subdirectory(apps/lockscreen_sidebar)
+endif()
+
 # The shell launches these companion apps beside itself; building the Wayland
 # shell target also builds them so a clean target build has them available.
 if(TARGET win11wm-wl)
-  foreach(companion widget-gallery explorer supernova-settings notify-test)
+  foreach(companion widget-gallery lockscreen-studio lockscreen-sidebar explorer supernova-settings notify-test)
     if(TARGET ${companion})
       add_dependencies(win11wm-wl ${companion})
+    endif()
+  endforeach()
+endif()
+
+# The X11 shell opens the same companion apps, so a target build of it must
+# build Lockscreen Studio and the gallery too.
+if(TARGET win11wm)
+  foreach(companion widget-gallery lockscreen-studio lockscreen-sidebar explorer supernova-settings)
+    if(TARGET ${companion})
+      add_dependencies(win11wm ${companion})
     endif()
   endforeach()
 endif()

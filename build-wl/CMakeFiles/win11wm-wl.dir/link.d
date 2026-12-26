@@ -21,6 +21,7 @@ win11wm-wl: \
   CMakeFiles/win11wm-wl.dir/src/wm/png.cpp.o \
   CMakeFiles/win11wm-wl.dir/src/wm/sysctl.cpp.o \
   CMakeFiles/win11wm-wl.dir/src/wm/lockscreen.cpp.o \
+  CMakeFiles/win11wm-wl.dir/src/wm/lockconfig.cpp.o \
   CMakeFiles/win11wm-wl.dir/src/wm/i18n.cpp.o \
   CMakeFiles/win11wm-wl.dir/src/wm/imageload.cpp.o \
   CMakeFiles/win11wm-wl.dir/src/wm/wallpaper_switcher.cpp.o \
@@ -168,6 +169,8 @@ CMakeFiles/win11wm-wl.dir/src/wm/png.cpp.o:
 CMakeFiles/win11wm-wl.dir/src/wm/sysctl.cpp.o:
 
 CMakeFiles/win11wm-wl.dir/src/wm/lockscreen.cpp.o:
+
+CMakeFiles/win11wm-wl.dir/src/wm/lockconfig.cpp.o:
 
 CMakeFiles/win11wm-wl.dir/src/wm/i18n.cpp.o:
 
