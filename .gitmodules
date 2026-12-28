@@ -1,0 +1,3 @@
+[submodule "mayonnaise"]
+	path = mayonnaise
+	url = https://github.com/ggg610523-lab/mayonnaise.git
