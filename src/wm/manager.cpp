@@ -54,6 +54,9 @@ void Manager::openWallpaperSwitcher(const std::string& focusPath) {
     // The lock surface stays up underneath; drop the press it was tracking so
     // the hold does not later read as a tap that raises the passcode sheet.
     if (lockScreen && lockScreen->active()) lockScreen->cancelPointerPress();
+    // A long press wins over the desktop selection box that started on the same press.
+    desktopSelectArmed = false;
+    desktopSelecting = false;
     closeOverlays();
     desktopLongPressArmed = false;
     desktopLongPressFired = false;
@@ -979,6 +982,24 @@ void Manager::tickFluidMotion(double dtMs) {
     for (size_t i = 0; i < taskPress.size(); ++i) {
         if (approach(taskPress[i], 0.0, dtMs, 70.0)) dirty = true;
     }
+    // A launcher dropped on the taskbar flies into its new button; once it
+    // lands, the button rings with a brief accent pulse so the pin reads as an
+    // acceptance rather than as an icon simply appearing.
+    {
+        const double t = nowMs();
+        if (pinFlying) {
+            if (t - pinFly.start >= pinFly.ms) {
+                pinFlying = false;
+                pinAccept = pinFly.pin;
+                pinAcceptAt = pinFly.start + pinFly.ms;
+            }
+            dirty = true;
+        }
+        if (pinAccept >= 0) {
+            if (t - pinAcceptAt >= 440.0) pinAccept = -1;
+            else dirty = true;
+        }
+    }
     // Dock magnification, following Plank (PositionManager::update_draw_values):
     //
     //   radius = iconSize * (1 + peak)            Plank's ZoomIconSize
@@ -1063,7 +1084,9 @@ void Manager::tickFluidMotion(double dtMs) {
         const size_t n = desktopItems.size();
         if (desktopIconHover.size() != n) desktopIconHover.resize(n, 0.0);
         for (size_t i = 0; i < n; ++i) {
-            const bool hot = int(i) == hoverDesktopIcon || int(i) == selectedDesktopIcon;
+            const bool selected = std::find(selectedDesktopIcons.begin(), selectedDesktopIcons.end(),
+                                            int(i)) != selectedDesktopIcons.end();
+            const bool hot = int(i) == hoverDesktopIcon || selected;
             if (approach(desktopIconHover[i], hot ? 1.0 : 0.0, dtMs, kHoverMs)) dirty = true;
         }
     }
@@ -1568,6 +1591,8 @@ void Manager::closeOverlays() {
     launchDragMoving = false;
     launchDragTile = -1;
     launchDragFrom = -1;
+    launchDragApp = -1;
+    launchDragOutside = false;
     launchTilePage = -1;
     launchTileTotal = 0;
     // The menu's items are kept until its close animation finishes (tickFluid
@@ -2199,6 +2224,23 @@ void Manager::pinApp(const AppEntry& app) {
     dirty = true;
 }
 
+// Starts the accommodation for an app dropped on the taskbar from the
+// Launchpad: pinApp has just appended it, so the flight targets that new pin.
+void Manager::beginPinFly(const AppEntry& app, const Rect& from) {
+    if (pinned.empty()) return;
+    pinFly = PinFly{};
+    pinFly.from = from;
+    pinFly.icon = app.icon;
+    pinFly.wmClass = app.wmClass;
+    pinFly.name = app.name.empty() ? app.exec : app.name;
+    pinFly.pin = int(pinned.size()) - 1;
+    pinFly.start = nowMs();
+    pinFly.ms = 300.0;
+    pinFlying = true;
+    pinAccept = -1;
+    dirty = true;
+}
+
 void Manager::unpinApp(const std::string& exec) {
     const size_t before = pinned.size();
     pinned.erase(std::remove_if(pinned.begin(), pinned.end(),
@@ -2684,7 +2726,7 @@ void Manager::ungrabPointer() {
     // An in-flight drag owns the pointer until it finishes, and the app
     // switcher keeps it until it closes so every click on a card is ours and
     // never leaks through to the apps sitting behind it.
-    if (dragClient || dragWidget >= 0 || tabletSwitcher) return;
+    if (dragClient || dragWidget >= 0 || tabletSwitcher || launchDragMoving) return;
     XUngrabPointer(dpy, CurrentTime);
 }
 
@@ -2751,6 +2793,8 @@ void Manager::openStartMenu() {
     launchDragMoving = false;
     launchDragTile = -1;
     launchDragFrom = -1;
+    launchDragApp = -1;
+    launchDragOutside = false;
     launchTilePage = -1;
     launchTileTotal = 0;
     layoutStartMenu();
@@ -2834,12 +2878,20 @@ void Manager::openDesktopMenu(int x, int y) {
         }
         contextItems.push_back(i18n::tr("Remove Widget"));
     }
-    // Only a folder can be renamed or deleted as a folder. A plain file is the
-    // user's, and this menu does not manage files.
+    // Only a folder can be renamed. A plain file is the user's, and this menu
+    // does not manage files.
     if (contextDesktop >= 0 && contextDesktop < int(desktopItems.size()) &&
         desktopItems[size_t(contextDesktop)].isDir) {
         contextItems.push_back(i18n::tr("Rename Folder"));
-        contextItems.push_back(i18n::tr("Delete Folder"));
+    }
+    // One Delete row covers both cases: the folder or app under the pointer,
+    // and a marquee selection of several folders and apps.
+    if (contextWidget < 0 &&
+        ((contextDesktop >= 0 && contextDesktop < int(desktopItems.size()) &&
+          (desktopItems[size_t(contextDesktop)].isDir ||
+           desktopItems[size_t(contextDesktop)].isDesktopEntry)) ||
+         selectedDesktopDeleteCount() > 0)) {
+        contextItems.push_back(i18n::tr("Delete"));
     }
     // One Add Widgets row opens the gallery sheet, where every card kind has a
     // preview in the sidebar and is dragged onto the desktop.
@@ -2918,7 +2970,7 @@ std::string trimmed(const std::string& s) {
 void Manager::refreshDesktop(const std::string& selectPath) {
     desktopItems = scanDesktop();
     layoutDesktopIcons();
-    selectedDesktopIcon = -1;
+    selectedDesktopIcons.clear();
     hoverDesktopIcon = -1;
     // The grid is sorted by name, so an entry that survived a rename has a
     // different index than it had. Find it again by what it is, not by where it
@@ -2926,7 +2978,7 @@ void Manager::refreshDesktop(const std::string& selectPath) {
     if (!selectPath.empty()) {
         for (size_t i = 0; i < desktopItems.size(); ++i) {
             if (desktopItems[i].path != selectPath) continue;
-            selectedDesktopIcon = int(i);
+            selectedDesktopIcons.push_back(int(i));
             hoverDesktopIcon = int(i);
             break;
         }
@@ -2990,9 +3042,61 @@ void Manager::commitDesktopRename() {
 // A folder can hold files, so deleting one from the desktop takes whatever was in
 // it. That is the only irreversible thing this menu does, which is why it arrives
 // through a dialog that names the folder and offers a way out.
-void Manager::openConfirmDelete(const std::string& path, const std::string& name) {
-    confirmDeletePath = path;
+void Manager::openConfirmDelete(const std::string& path, const std::string& name,
+                                bool isDir) {
+    if (path.empty()) return;
+    confirmDeletePaths.clear();
+    confirmDeletePaths.push_back(path);
     confirmDeleteName = name;
+    confirmDeleteIsDir = isDir;
+    confirmDeleteOpen = true;
+
+    const int panelW = std::min(420, screenW - 48);
+    const int panelH = 196;
+    const Rect panel{(screenW - panelW) / 2, (screenH - panelH) / 2, panelW, panelH};
+    const int btnW = std::min(112, (panelW - 54) / 2);
+    const int btnH = 36;
+    const int by = panel.bottom() - 24 - btnH;
+    const int left = panel.x + (panelW - (2 * btnW + 12)) / 2;
+    confirmDeleteCancel = Rect{left, by, btnW, btnH};
+    confirmDeleteOk = Rect{left + btnW + 12, by, btnW, btnH};
+
+    grabPointer();
+    XGrabKeyboard(dpy, root, False, GrabModeAsync, GrabModeAsync, CurrentTime);
+    dirty = true;
+}
+
+int Manager::selectedDesktopDeleteCount() const {
+    int count = 0;
+    for (int index : selectedDesktopIcons) {
+        if (index < 0 || index >= int(desktopItems.size())) continue;
+        const DesktopItem& item = desktopItems[size_t(index)];
+        if (item.isDir || item.isDesktopEntry) ++count;
+    }
+    return count;
+}
+
+void Manager::openConfirmDeleteSelected() {
+    std::vector<std::string> paths;
+    std::string names;
+    bool singleIsDir = false;
+    for (int index : selectedDesktopIcons) {
+        if (index < 0 || index >= int(desktopItems.size())) continue;
+        const DesktopItem& item = desktopItems[size_t(index)];
+        if (!item.isDir && !item.isDesktopEntry) continue;
+        if (paths.empty()) singleIsDir = item.isDir;
+        paths.push_back(item.path);
+        if (!names.empty()) names += ", ";
+        names += item.name;
+    }
+    if (paths.empty()) return;
+    if (paths.size() == 1) {
+        openConfirmDelete(paths.front(), names, singleIsDir);
+        return;
+    }
+    confirmDeletePaths = std::move(paths);
+    confirmDeleteName = names;
+    confirmDeleteIsDir = false;
     confirmDeleteOpen = true;
 
     const int panelW = std::min(420, screenW - 48);
@@ -3013,7 +3117,7 @@ void Manager::openConfirmDelete(const std::string& path, const std::string& name
 void Manager::closeConfirmDelete() {
     if (!confirmDeleteOpen) return;
     confirmDeleteOpen = false;
-    confirmDeletePath.clear();
+    confirmDeletePaths.clear();
     confirmDeleteName.clear();
     ungrabPointer();
     XUngrabKeyboard(dpy, CurrentTime);
@@ -3022,12 +3126,13 @@ void Manager::closeConfirmDelete() {
 }
 
 void Manager::commitConfirmDelete() {
-    const std::string path = confirmDeletePath;
+    const std::vector<std::string> paths = confirmDeletePaths;
     // Let go first: the delete can take a moment on a large folder, and the
     // desktop must not be frozen behind a dialog that has already been answered.
     closeConfirmDelete();
-    if (path.empty()) return;
-    if (deleteDesktopEntry(path)) refreshDesktop();
+    if (paths.empty()) return;
+    for (const std::string& path : paths) deleteDesktopEntry(path);
+    refreshDesktop();
 }
 
 // @@MANAGER_CPP_END@@

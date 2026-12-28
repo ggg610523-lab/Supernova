@@ -437,6 +437,10 @@ private:
     void drawClientSprite(Client* c);
     void drawTaskbar();
     void drawStartMenu();
+    // The app tile carried out of the Launchpad, drawn over the desktop after
+    // the launcher has closed for the drag.
+    void drawLaunchDragGhost();
+    void drawPinAccommodation();
     void drawAltTab();
     void drawTaskView();
     void drawControlCenter();
@@ -457,6 +461,9 @@ private:
     void beginLaunchTileDrag(int slot, int x, int y);
     void updateLaunchTileDrag(int x, int y);
     void endLaunchTileDrag(int x, int y);
+    // Closes the Launchpad without cancelling the carried tile: the app keeps
+    // following the pointer over the desktop until it is dropped.
+    void dismissLaunchpadForDrag();
     void animateLaunchTileReflow(double dtMs);
     void drawTextAt(const std::string& s, int px, Weight w, const Color& c, int x, int y);
     void drawTextCentered(const std::string& s, int px, Weight w, const Color& c, const Rect& r);
@@ -560,6 +567,10 @@ private:
     // Drops the drag. A press that never moved is the click it stood for, so the
     // item opens; one that did leaves the icon where the user put it.
     void endDesktopIconDrag(int x, int y, unsigned button);
+    // Rubber-band selection: a drag on bare wallpaper selects folders and apps
+    // whose cells meet the rectangle. Plain files are left out.
+    void updateDesktopSelectionDrag(int x, int y);
+    void endDesktopSelectionDrag(int x, int y, unsigned button);
     void openDesktopItem(const DesktopItem& item, const Rect& fromIcon);
     // The icon under a point, or -1. Tests the cells the user is actually looking
     // at, so a press mid-reflow lands on the icon it visibly hit.
@@ -590,7 +601,11 @@ private:
     // Deleting a folder is the one thing here that cannot be undone, so it is only
     // ever reached through this dialog: Escape or Cancel backs out, Return or
     // Delete goes ahead.
-    void openConfirmDelete(const std::string& path, const std::string& name);
+    void openConfirmDelete(const std::string& path, const std::string& name,
+                           bool isDir = true);
+    // Offers to delete every selected folder or app in one dialog.
+    void openConfirmDeleteSelected();
+    int selectedDesktopDeleteCount() const;
     void commitConfirmDelete();
     void closeConfirmDelete();
     void drawConfirmDelete();
@@ -877,6 +892,8 @@ private:
         // dropping away from the desktop while fading, rather than shrinking
         // to its centre like a closed app window.
         bool sheet = false;
+        // Client-drawn frame: no shell border, corner clip or drop shadow.
+        bool ownChrome = false;
     };
     std::vector<ClosingGhost> closingGhosts;
     Client* focused = nullptr;
@@ -993,6 +1010,9 @@ private:
     std::vector<std::string> launchpadOrder;
     bool isPinned(const AppEntry& app) const;
     void pinApp(const AppEntry& app);       // no-op when already pinned
+    void beginPinFly(const AppEntry& app, const Rect& from);  // drag-drop accommodation
+    int pinAccept = -1;      // taskbar pin settling after its fly-in, -1 idle
+    double pinAcceptAt = 0.0;
     void unpinApp(const std::string& exec);  // no-op when not pinned
     // The topmost live window of a pinned app, or null when it is not running.
     Client* clientForPinned(const AppEntry& app) const;
@@ -1034,6 +1054,17 @@ private:
     std::vector<double> taskPill;          // per taskbar button, running-pill width
     std::vector<double> taskAppear;        // per taskbar button, ease-in of a new button
     bool taskAppearPrimed = false;         // first layout fills in, later ones animate
+    // A launcher dropped from the Launchpad on the taskbar: its icon flies from
+    // the release point into the new taskbar button, which then settles with a
+    // brief accent pulse. Mirrors the Smart Apps folder's SmartFly accommodation.
+    struct PinFly {
+        Rect from;          // box the icon was released in
+        std::string icon, wmClass, name;
+        int pin = -1;       // index into pinned
+        double start = 0.0, ms = 300.0;
+    };
+    PinFly pinFly;
+    bool pinFlying = false;
     std::vector<double> taskPress;         // per taskbar button, the press pop
     // Dock magnification, following Plank (PositionManager::update_draw_values):
     // each icon's scale is a parabola in the normalised distance to the pointer,
@@ -1071,7 +1102,12 @@ private:
     std::vector<std::string> desktopIconLabels;  // ellipsized once per layout
     std::string desktopIconLabelKey;             // names + cell width used above
     int hoverDesktopIcon = -1;
-    int selectedDesktopIcon = -1;
+    std::vector<int> selectedDesktopIcons;  // selected folders and apps
+    // Rubber-band selection box on the desktop.
+    bool desktopSelectArmed = false;
+    bool desktopSelecting = false;
+    Point desktopSelectStart;
+    Point desktopSelectCur;
     // Icons the user has dragged have their cell remembered here, keyed by path
     // so a rescan or rename does not lose the spot. Anything absent is laid out
     // automatically by the grid.
@@ -1108,8 +1144,9 @@ private:
     bool confirmDeleteOpen = false;
     // Held by path rather than by index: deleting re-sorts the grid, so an index
     // captured when the menu was built is not the entry by the time it is used.
-    std::string confirmDeletePath;
+    std::vector<std::string> confirmDeletePaths;
     std::string confirmDeleteName;
+    bool confirmDeleteIsDir = true;
     Rect confirmDeleteOk, confirmDeleteCancel;
 
     std::vector<AppEntry> apps;
@@ -1226,7 +1263,9 @@ private:
     // current page; launchDragTile is always that page's slot.
     int launchDragTile = -1;           // appRects slot being carried, -1 idle
     int launchDragFrom = -1;           // slot the carried tile started in
+    int launchDragApp = -1;            // app index being carried, -1 idle
     bool launchDragMoving = false;     // passed the slop, actually dragging
+    bool launchDragOutside = false;    // carried outside the grid toward taskbar/desktop
     int launchDragPressX = 0, launchDragPressY = 0;
     int launchDragGrabX = 0, launchDragGrabY = 0;  // pointer offset in the tile
     int launchDragPosX = 0, launchDragPosY = 0;    // carried tile's top-left

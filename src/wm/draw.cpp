@@ -233,18 +233,20 @@ void Manager::render() {
                 const double drop = g.frame.h * 0.14 * p * p;
                 s.frame = Rect{g.frame.x, int(std::lround(g.frame.y + drop)),
                                g.frame.w, g.frame.h};
-                s.radius = float(metrics::kRadius);
+                s.radius = g.ownChrome ? 0.f : float(metrics::kRadius);
                 s.opacity = g.from * float(1.0 - p * p);
-                s.shadowScale = 0.35f;
+                s.shadowScale = g.ownChrome ? 0.f : 0.35f;
+                s.borderScale = g.ownChrome ? 0.f : 1.f;
             } else {
                 const double sw = g.frame.w * (1.0 - 0.10 * e);
                 const double sh = g.frame.h * (1.0 - 0.10 * e);
                 s.frame = Rect{int(std::lround(g.frame.x + (g.frame.w - sw) / 2)),
                                int(std::lround(g.frame.y + (g.frame.h - sh) / 2)),
                                int(std::lround(sw)), int(std::lround(sh))};
-                s.radius = float(metrics::kRadius);
+                s.radius = g.ownChrome ? 0.f : float(metrics::kRadius);
                 s.opacity = g.from * float(1.0 - e);
-                s.shadowScale = 0.5f;
+                s.shadowScale = g.ownChrome ? 0.f : 0.5f;
+                s.borderScale = g.ownChrome ? 0.f : 1.f;
             }
             comp.drawWindow(s);
         }
@@ -267,6 +269,9 @@ void Manager::render() {
     if (on(kLaySnap)) drawSnapPreview();
     if (on(kLayTaskbar) && tabletAnim < 0.999) drawTaskbar();
     if (on(kLayStart) && (startOpen || startAnim > 0.0)) drawStartMenu();
+    // A tile carried out of the closed Launchpad stays on top of the desktop as
+    // a floating ghost until it is dropped on the taskbar or the desktop.
+    if (on(kLayStart) && launchDragMoving && !startOpen) drawLaunchDragGhost();
     if (on(kLayTaskView) && (taskViewOpen || taskViewAnim > 0.0)) drawTaskView();
     if (on(kLayAltTab) && (altTabOpen || altTabAnim > 0.0)) drawAltTab();
     if (on(kLayContext) && (contextOpen || contextAnim > 0.0)) drawContextMenu();
@@ -639,7 +644,8 @@ void Manager::drawDesktopIcons() {
         // Draw the eased cell, not the target: this is what makes the icons
         // glide while a widget or a carried icon reflows the grid.
         const Rect cell = desktopIconDraw[i];
-        const bool selected = int(i) == selectedDesktopIcon;
+        const bool selected = std::find(selectedDesktopIcons.begin(), selectedDesktopIcons.end(),
+                                        int(i)) != selectedDesktopIcons.end();
         const bool hovered = int(i) == hoverDesktopIcon;
         // The lift only applies to the icon in hand.
         const double lg = lifted ? lift : 0.0;
@@ -721,6 +727,26 @@ void Manager::drawDesktopIcons() {
         drawLabel(size_t(dragDesktopIcon), true);
         drawOne(size_t(dragDesktopIcon), true);
     }
+
+    // Rubber-band selection over the desktop icons. The box stays above the
+    // taskbar edge so a drag that runs down past the icons never paints over it.
+    if (desktopSelecting) {
+        const int bottom = screenH - metrics::taskbarH;
+        const int x0 = std::clamp(std::min(desktopSelectStart.x, desktopSelectCur.x), 0, screenW);
+        const int x1 = std::clamp(std::max(desktopSelectStart.x, desktopSelectCur.x), 0, screenW);
+        const int y0 = std::clamp(std::min(desktopSelectStart.y, desktopSelectCur.y), 0, bottom);
+        const int y1 = std::clamp(std::max(desktopSelectStart.y, desktopSelectCur.y), 0, bottom);
+        if (x1 > x0 && y1 > y0) {
+            const Rect box{x0, y0, x1 - x0, y1 - y0};
+            comp.drawRect(box, 4.f,
+                          Color{theme::kAccent.r, theme::kAccent.g, theme::kAccent.b, 0.16f}, 1.0f);
+            const Color line{theme::kAccent.r, theme::kAccent.g, theme::kAccent.b, 0.92f};
+            comp.drawRect(Rect{box.x, box.y, box.w, 1}, 0.f, line, 1.0f);
+            comp.drawRect(Rect{box.x, box.bottom() - 1, box.w, 1}, 0.f, line, 1.0f);
+            comp.drawRect(Rect{box.x, box.y, 1, box.h}, 0.f, line, 1.0f);
+            comp.drawRect(Rect{box.right() - 1, box.y, 1, box.h}, 0.f, line, 1.0f);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -761,12 +787,20 @@ void Manager::drawConfirmDelete() {
     comp.drawAcrylic(panel, float(metrics::kFlyoutRadius), theme::kFlyoutTint, 0.95f,
                      theme::kShellBorder, 1.0f);
 
-    drawTextCentered(i18n::tr("Delete this folder?"), 17, Weight::Bold, theme::kText,
+    const bool multiple = confirmDeletePaths.size() > 1;
+    const char* title = multiple ? "Delete selected items?"
+                                 : (confirmDeleteIsDir ? "Delete this folder?"
+                                                       : "Delete this app?");
+    drawTextCentered(i18n::tr(title), 17, Weight::Bold, theme::kText,
                      Rect{panel.x, panel.y + 26, panel.w, 24});
     drawTextCentered(ellipsize(text, confirmDeleteName, 14, panel.w - 48), 14, Weight::Regular,
                      theme::kTextMuted, Rect{panel.x, panel.y + 56, panel.w, 20});
-    drawTextCentered(i18n::tr("Everything inside it goes too, and this cannot be undone."),
-                     12, Weight::Regular, theme::kTextMuted,
+    const char* warning =
+        multiple ? "Folders lose everything inside them. This cannot be undone."
+                 : (confirmDeleteIsDir
+                        ? "Everything inside it goes too, and this cannot be undone."
+                        : "This app will be removed. This cannot be undone.");
+    drawTextCentered(i18n::tr(warning), 12, Weight::Regular, theme::kTextMuted,
                      Rect{panel.x, panel.y + 82, panel.w, 20});
 
     struct Btn {
@@ -1206,19 +1240,23 @@ void Manager::drawClientSprite(Client* c) {
     s.captionH = c->captionH;
     s.maximized = c->maximizedH && c->maximizedV;
     s.glass = c->blurBehind;
+    // Client-drawn windows (Mayonnaise CSD apps, the widget gallery) already
+    // paint their own background, rounded corners and border. Adding a shell
+    // hairline, corner clip or drop shadow on top reads as a double border and
+    // a stray halo, so leave the whole frame to the client's own pixels.
+    const bool ownChrome = c->frameless || c->captionH <= 0;
     // A tablet app is edge to edge: no rounded window shape and no shadow, so
     // the only chrome on screen is the status bar and the navigation bar.
     s.radius = radiusOverride >= 0.f ? radiusOverride
-               : ((c->fullscreen || s.maximized || c->tabletApp) ? 0.f
-                                                                : float(metrics::kRadius));
+               : ((c->fullscreen || s.maximized || c->tabletApp || ownChrome)
+                      ? 0.f
+                      : float(metrics::kRadius));
     s.focused = (c == focused) && !c->closing;
     s.opacity = float(opacity);
-    // Windows that draw their own chrome sit closer to the desktop than a framed
-    // window does: half the usual shadow keeps the halo from swallowing the edges.
-    // The widget gallery is a sheet pinned to the desktop, so it casts none.
     const bool gallerySheet = c->appName.find("widget") != std::string::npos &&
                               c->appName.find("gallery") != std::string::npos;
-    s.shadowScale = (gallerySheet || c->tabletApp) ? 0.f : (c->frameless ? 0.5f : 1.f);
+    s.shadowScale = (gallerySheet || c->tabletApp || ownChrome) ? 0.f : 1.f;
+    s.borderScale = ownChrome ? 0.f : 1.f;
     s.attention = float(c->attentionPulse) * 0.85f;
     s.minHover = float(c->hoverFade[0]);
     s.maxHover = float(c->hoverFade[1]);
@@ -1245,13 +1283,16 @@ void Manager::drawClientSprite(Client* c) {
     // same content rect and rounded frame.
     if (!c->internalSettings) {
         const int subsurfCapH = c->captionH > 0 ? c->captionH : 0;
-        const Rect subsurfContent{f.x + metrics::kBorder, f.y + subsurfCapH,
-                                  f.w - 2 * metrics::kBorder,
-                                  f.h - subsurfCapH - metrics::kBorder};
+        const Rect subsurfContent =
+            ownChrome ? f
+                      : Rect{f.x + metrics::kBorder, f.y + subsurfCapH,
+                             f.w - 2 * metrics::kBorder,
+                             f.h - subsurfCapH - metrics::kBorder};
         const float subsurfRadius =
             radiusOverride >= 0.f
                 ? radiusOverride
-                : ((c->fullscreen || s.maximized) ? 0.f : float(metrics::kRadius));
+                : ((c->fullscreen || s.maximized || ownChrome) ? 0.f
+                                                              : float(metrics::kRadius));
         drawClientSubsurfaces(c, f, subsurfContent, subsurfRadius, s.maximized,
                               float(opacity));
     }
@@ -1424,6 +1465,14 @@ void Manager::drawTaskbar() {
     }
     comp.drawRect(Rect{0, y, screenW, 1}, 0.f, theme::kShellBorder);
 
+    // Dragging an app from the Launchpad to the taskbar lights the bar as a
+    // drop target. The Launchpad itself is painted above and leaves the bar
+    // uncovered, so this wash reads clearly under the carried tile.
+    if (launchDragMoving && pointerY >= y && pointerY < screenH) {
+        comp.drawRect(bar, 0.f, theme::kAccent, 0.16f);
+        comp.drawRect(Rect{0, y, screenW, 2}, 0.f, theme::kAccent, 0.90f);
+    }
+
     // Glass sheen: the first few rows fade from the bright hairline down into the
     // acrylic, so the surface reads as lit from above instead of evenly tinted.
     // Light mode takes a much weaker sheen, or it just washes the pale bar out.
@@ -1558,6 +1607,12 @@ void Manager::drawTaskbar() {
         // the plate, the icon and the pill all animate as one object.
         const double appear = i < taskAppear.size() ? taskAppear[i] : 1.0;
         const double press = i < taskPress.size() ? taskPress[i] : 0.0;
+        // A launcher just dropped on the bar is still flying in from the
+        // Launchpad, so its button stays empty until the flight lands. The time
+        // check keeps the button from blinking empty for one frame between the
+        // tick that ends the flight and the frame that draws the next one.
+        const bool incoming = pinFlying && it.pin >= 0 && it.pin == pinFly.pin &&
+                              nowMs() - pinFly.start < pinFly.ms;
         // The dock's slide for this button, shared by its icon, plate and pill so
         // they move as one object.
         const int shift = i < taskShift.size() ? taskShift[i] : 0;
@@ -1601,8 +1656,10 @@ void Manager::drawTaskbar() {
             // No backplate or glow behind the icon: the pill and dot under the
             // button are the whole focus cue, the way Windows 11 keeps the button
             // itself flat.
-            if (!drawAppIcon(area, app.icon, app.wmClass, 5.f, float(appear))) {
-                drawAppTile(area, app.name, 5.f, tileTint(app.name), false);
+            if (!incoming) {
+                if (!drawAppIcon(area, app.icon, app.wmClass, 5.f, float(appear))) {
+                    drawAppTile(area, app.name, 5.f, tileTint(app.name), false);
+                }
             }
         } else {
             if (!w) continue;
@@ -1686,6 +1743,62 @@ void Manager::drawTaskbar() {
     if (showDesktopHoverAnim > 0.001)
         comp.drawRect(showDesktopRect, 2.f, theme::kItemHover, float(showDesktopHoverAnim));
     comp.drawRect(Rect{screenW - 3, y + 6, 2, metrics::taskbarH - 12}, 1.f, theme::kShellBorder);
+
+    drawPinAccommodation();
+}
+
+// The accommodation for a launcher dropped from the Launchpad onto the taskbar:
+// the carried icon flies from the release point into the new taskbar button,
+// shrinking and fading into it, and the button then rings with one accent pulse.
+void Manager::drawPinAccommodation() {
+    const double now = nowMs();
+    const int baseSide = std::max(4, int(std::lround(metrics::taskIconSize())));
+    if (pinFlying) {
+        const double p = clamp01((now - pinFly.start) / pinFly.ms);
+        if (p < 1.0) {
+            bool have = false;
+            Rect to{};
+            for (size_t i = 0; i < taskItems.size(); ++i) {
+                if (taskItems[i].pin != pinFly.pin) continue;
+                const TaskItem& it = taskItems[i];
+                const double mag = i < taskScale.size() ? taskScale[i] : 1.0;
+                const int glyph = std::max(4, int(std::lround(baseSide * mag)));
+                const int shift = i < taskShift.size() ? taskShift[i] : 0;
+                to = Rect{it.rect.x + (it.rect.w - glyph) / 2 + shift,
+                          it.rect.y + (it.rect.h - glyph) / 2, glyph, glyph};
+                have = true;
+                break;
+            }
+            if (have) {
+                const Rect box = lerpRect(pinFly.from, to, easeOutCubic(p));
+                const float fade = p < 0.72 ? 1.0f : float(1.0 - (p - 0.72) / 0.28);
+                for (int k = 3; k >= 1; --k) {
+                    const int spread = 2 + 3 * k;
+                    comp.drawRect(box.inflated(spread).moved(0, 2 + k),
+                                  float(box.w) * 0.26f + float(spread), theme::kShadow,
+                                  0.05f * fade);
+                }
+                const float ir = float(box.w) * 0.235f;
+                if (!drawAppIcon(box, pinFly.icon, pinFly.wmClass, ir, fade))
+                    drawAppTile(box, pinFly.name, ir, tileTint(pinFly.name), false);
+            }
+        }
+    }
+    // The brief ring that says the bar accepted the app, the same settle pulse
+    // a Smart Apps folder plays after taking a launcher.
+    if (pinAccept >= 0) {
+        const double p = clamp01((now - pinAcceptAt) / 420.0);
+        if (p < 1.0) {
+            for (const TaskItem& it : taskItems) {
+                if (it.pin != pinAccept) continue;
+                const int grow = int(std::lround(2 + 7 * p));
+                comp.drawRect(it.rect.inflated(grow), 10.f + float(grow),
+                              theme::kAccentRing,
+                              float(0.45 * (1.0 - p) * (1.0 - p)));
+                break;
+            }
+        }
+    }
 }
 
 void Manager::drawSnapPreview() {
@@ -1879,7 +1992,7 @@ void Manager::drawStartMenu() {
             const int cy = int(i) / launchCols;
             const Rect raw{launchGridX + cx * launchCellW, launchGridTop + cy * launchCellH,
                            launchCellW, launchCellH};
-            if (launchDragMoving && int(i) == launchDragTile) continue;  // drawn last
+            if (startOpen && launchDragMoving && int(i) == launchDragTile) continue;  // drawn last
             const Rect cell = reflow && i < launchTileDraw.size() ? launchTileDraw[i] : raw;
             const AppEntry& e = apps[appFiltered[base + i]];
             const int icon = std::clamp(std::min(cell.w - 32, screenH / 8),
@@ -1926,7 +2039,7 @@ void Manager::drawStartMenu() {
     // hand: it swells and casts a soft shadow so it reads as being held over the
     // grid rather than painted into it. It is the tile that reappears from the
     // reflow skips above, at the pointer rather than at any slot.
-    if (launchDragMoving && launchDragTile >= 0 &&
+    if (startOpen && launchDragMoving && launchDragTile >= 0 &&
         size_t(launchDragTile) < appRects.size()) {
         const size_t gi = startPageBase + size_t(launchDragTile);
         if (gi < appFiltered.size()) {
@@ -1984,6 +2097,39 @@ void Manager::drawStartMenu() {
         const Color col =
             mixColor(theme::kLaunchDot, theme::kLaunchDotActive, active ? 1.f : float(dv));
         comp.drawRect(Rect{cx - r, cy - r, 2 * r, 2 * r}, float(r), col, a);
+    }
+}
+
+// The app tile carried out of the Launchpad after the launcher closed for the
+// drag. It sits under the pointer over the real desktop, with the same lifted
+// shadow the in-launcher carried tile wears, until the release drops it.
+void Manager::drawLaunchDragGhost() {
+    if (launchDragApp < 0 || launchDragApp >= int(apps.size())) return;
+    const AppEntry& e = apps[size_t(launchDragApp)];
+    const int cellW = std::max(1, launchCellW);
+    const int icon0 = std::clamp(std::min(cellW - 32, screenH / 8), metrics::kLaunchIconMin,
+                                 metrics::kLaunchIcon);
+    const int grow = int(std::lround(double(icon0) * 0.10));
+    const int icon = std::clamp(icon0 + grow, metrics::kLaunchIconMin, metrics::kLaunchIcon);
+    const Rect box{launchDragPosX + (cellW - icon) / 2, launchDragPosY, icon, icon};
+    constexpr int kLayers = 5;
+    for (int s = kLayers; s >= 1; --s) {
+        const float tt = float(s) / float(kLayers);
+        const float sh = 0.30f * (1.0f - tt) * (1.0f - tt);
+        const int spread = int(std::lround(2.0 + 8.0 * tt));
+        comp.drawRect(Rect{box.x - spread, box.y - spread + 4, box.w + 2 * spread,
+                           box.h + 2 * spread},
+                      10.f + float(spread), theme::kShadow, sh);
+    }
+    if (!drawAppIcon(box, e.icon, e.wmClass, float(box.w) * 0.24f, 1.0f)) {
+        drawAppTile(box, e.name, float(box.w) * 0.24f, tileTint(e.name), false);
+    }
+    const TextTex t = text.get(ellipsize(text, e.name, 15, cellW - 12), 15, Weight::Regular);
+    if (t.tex) {
+        const Rect label{launchDragPosX + (cellW - t.w) / 2, launchDragPosY + icon + 6, t.w, t.h};
+        comp.drawText(t, Rect{label.x + 1, label.y + 1, label.w, label.h},
+                      theme::kLaunchLabelShadow, 1.0f);
+        comp.drawText(t, label, theme::kLaunchLabel, 1.0f);
     }
 }
 

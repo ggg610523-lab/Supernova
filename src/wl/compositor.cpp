@@ -1613,9 +1613,13 @@ void Compositor::drawWindow(const WindowSprite& s) {
     if (s.genie > 0.001f && s.tex.valid() && drawGenie(s)) return;
     const Rect quad = s.frame.inflated(metrics::kShadowPad);
     const int capH = s.captionH > 0 ? s.captionH : 0;
-    const Rect content{s.frame.x + metrics::kBorder, s.frame.y + capH,
-                       s.frame.w - 2 * metrics::kBorder,
-                       s.frame.h - capH - metrics::kBorder};
+    // A client-drawn window owns the whole frame, with no shell hairline.
+    const bool ownChrome = s.borderScale <= 0.f;
+    const Rect content = ownChrome
+                             ? s.frame
+                             : Rect{s.frame.x + metrics::kBorder, s.frame.y + capH,
+                                    s.frame.w - 2 * metrics::kBorder,
+                                    s.frame.h - capH - metrics::kBorder};
 
     const Color caption = s.captionTint
                               ? s.captionColor
@@ -1649,7 +1653,7 @@ void Compositor::drawWindow(const WindowSprite& s) {
                 s.closePress ? 1.f : 0.f);
     glUniform4f(uColor_, caption.r, caption.g, caption.b, caption.a);
     glUniform4f(uColor2_, glyph.r, glyph.g, glyph.b, glyph.a);
-    glUniform4f(uBorder_, border.r, border.g, border.b, border.a);
+    glUniform4f(uBorder_, border.r, border.g, border.b, border.a * s.borderScale);
     glUniform4f(uShadow_, shadow.r, shadow.g, shadow.b, shadow.a * s.opacity * s.shadowScale);
     glUniform4f(uClose_, theme::kCloseHover.r, theme::kCloseHover.g, theme::kCloseHover.b, 1.f);
 
@@ -1671,9 +1675,11 @@ void Compositor::drawWindow(const WindowSprite& s) {
 bool Compositor::drawGenie(const WindowSprite& s) {
     if (!genieProg_ || !meshIndexCount_) return false;
     const int capH = s.captionH > 0 ? s.captionH : 0;
-    const Rect content{s.frame.x + metrics::kBorder, s.frame.y + capH,
-                       s.frame.w - 2 * metrics::kBorder,
-                       s.frame.h - capH - metrics::kBorder};
+    const Rect content = s.borderScale <= 0.f
+                             ? s.frame
+                             : Rect{s.frame.x + metrics::kBorder, s.frame.y + capH,
+                                    s.frame.w - 2 * metrics::kBorder,
+                                    s.frame.h - capH - metrics::kBorder};
     if (content.w < 2 || content.h < 2) return false;
 
     mainProgramBound_ = false;

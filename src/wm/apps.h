@@ -187,6 +187,11 @@ bool renameDesktopEntry(const std::string& path, const std::string& name);
 // reaches it after the user has confirmed.
 bool deleteDesktopEntry(const std::string& path);
 
+// Writes a new .desktop launcher for `app` into the desktop directory, using the
+// first free name based on the app's name. Returns the new path, or empty when
+// the desktop cannot be written.
+std::string createDesktopLauncher(const AppEntry& app);
+
 // The Smart Apps store: launchers taken off the desktop by a Smart Apps folder
 // are moved here rather than deleted, so the desktop shows them only through
 // that folder and taking them out of it puts them back. Empty when no config

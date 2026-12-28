@@ -252,7 +252,10 @@ std::string desktopDir() {
         }
         // The file stores $HOME/Desktop rather than an absolute path.
         if (v.rfind("$HOME", 0) == 0) v = std::string(home) + v.substr(5);
-        if (!v.empty()) return v;
+        while (v.size() > 1 && v.back() == '/') v.pop_back();
+        // An unset Desktop entry points at $HOME itself. Never show the home
+        // folder's icons on the desktop; use the Desktop folder instead.
+        if (!v.empty() && v != home) return v;
     }
     return std::string(home) + "/Desktop";
 }
@@ -435,6 +438,50 @@ bool renameDesktopEntry(const std::string& path, const std::string& name) {
 bool deleteDesktopEntry(const std::string& path) {
     if (path.empty()) return false;
     return removeTree(path);
+}
+
+std::string createDesktopLauncher(const AppEntry& app) {
+    const std::string dir = desktopDir();
+    if (dir.empty() || app.exec.empty()) return {};
+    const auto clean = [](const std::string& s) {
+        std::string out;
+        out.reserve(s.size());
+        for (const char ch : s) {
+            if (ch == '\n' || ch == '\r') out.push_back(' ');
+            else out.push_back(ch);
+        }
+        return out;
+    };
+    std::string stem;
+    const std::string source = app.name.empty() ? std::string("Application") : app.name;
+    for (const unsigned char ch : source) {
+        if (ch == '/' || ch == '\\' || ch < 0x20) continue;
+        stem.push_back(static_cast<char>(ch));
+    }
+    while (!stem.empty() && std::isspace(static_cast<unsigned char>(stem.front()))) stem.erase(stem.begin());
+    while (!stem.empty() && std::isspace(static_cast<unsigned char>(stem.back()))) stem.pop_back();
+    if (stem.empty()) stem = "Application";
+    if (stem.front() == '.') stem.insert(stem.begin(), '_');
+    if (stem.size() > 64) stem.resize(64);
+
+    std::string text = "[Desktop Entry]\nVersion=1.0\nType=Application\nName=";
+    text += clean(source);
+    text += "\nExec=";
+    text += clean(app.exec);
+    text += '\n';
+    if (!app.icon.empty()) text += "Icon=" + clean(app.icon) + "\n";
+    if (!app.wmClass.empty()) text += "StartupWMClass=" + clean(app.wmClass) + "\n";
+    if (app.terminal) text += "Terminal=true\n";
+
+    for (int n = 1; n < 1000; ++n) {
+        const std::string name =
+            n == 1 ? stem + ".desktop" : stem + " " + std::to_string(n) + ".desktop";
+        const std::string path = dir + "/" + name;
+        if (pathExists(path)) continue;
+        if (!writeFileAtomic(path, text)) return {};
+        return path;
+    }
+    return {};
 }
 
 namespace {

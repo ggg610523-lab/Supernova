@@ -51,6 +51,7 @@ struct WindowSprite {
     bool glass = false;
     float opacity = 1.0f;
     float shadowScale = 1.0f;  // client-side decorated windows get a lighter drop shadow
+    float borderScale = 1.0f;  // 0 = the client draws its own frame, so no shell hairline
     float attention = 0.0f;
     float closeHover = 0.0f, closePress = 0.0f;
     float maxHover = 0.0f, maxPress = 0.0f;

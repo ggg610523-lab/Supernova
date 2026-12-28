@@ -677,7 +677,7 @@ bool Manager::handleWidgetPress(int x, int y, Time time) {
     // Dropping the pointer on the grip always resizes, even on a folder whose
     // icons fill the whole card: the handle wins over the app underneath it.
     const bool resize = widgetGripRect(widgets[i]).contains(x, y);
-    selectedDesktopIcon = -1;
+    selectedDesktopIcons.clear();
     if (widgets[i].kind == WidgetKind::SmartApps) {
         beginSmartPress(i, x, y, resize);
         return true;

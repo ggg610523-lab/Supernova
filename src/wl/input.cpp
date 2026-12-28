@@ -187,7 +187,9 @@ void Manager::onPointerMotion(double dx, double dy) {
     // running; otherwise the window under the pointer gets the motion.
     const bool shellOwns = overlayOpen() || dragClient || taskbarResizeY >= 0 ||
                            pinDrag >= 0 || dragWidget >= 0 || dragDesktopIcon >= 0 ||
+                           desktopSelectArmed || desktopSelecting ||
                            ccDrag >= 0 || tabletPageSwipe || launchSwipe ||
+                           launchDragMoving ||
                            tabletDragIcon >= 0 || tabletDragFromDock || tabletDragFromFolder;
     if (shellOwns) {
         setPointerFocus(nullptr, 0.0, 0.0);
@@ -674,6 +676,14 @@ void Manager::onShellButtonRelease(int x, int y, unsigned button, Time time) {
         handleTabletRelease(x, y, button, time);
         return;
     }
+    // A tile carried out of the Launchpad after the launcher closed for the drag:
+    // the drop on the taskbar or the desktop is resolved here, and the carried
+    // tile stops following the pointer.
+    if (launchDragMoving && !startOpen) {
+        launchPressArmed = false;
+        endLaunchTileDrag(x, y);
+        return;
+    }
     // A Launchpad page turn: the release commits whichever page the field was let
     // go nearest, and the offset is left where the finger dropped it so the settle
     // ease in tickFluidMotion slides it the rest of the way. A press that never
@@ -748,6 +758,10 @@ void Manager::onShellButtonRelease(int x, int y, unsigned button, Time time) {
     }
     // A desktop icon that was picked up: a drag leaves it where it was dropped,
     // a press that never moved opens it.
+    if (desktopSelectArmed || desktopSelecting) {
+        endDesktopSelectionDrag(x, y, button);
+        return;
+    }
     if (dragDesktopIcon >= 0) {
         endDesktopIconDrag(x, y, button);
         return;
@@ -890,6 +904,12 @@ void Manager::onShellMotion(int x, int y) {
         updateHoverStates(x, y);
         return;
     }
+    // The carried tile keeps tracking the pointer after the Launchpad closed
+    // for the drag, all the way to the taskbar or the desktop.
+    if (launchDragMoving && !startOpen) {
+        updateLaunchTileDrag(x, y);
+        return;
+    }
     // A Launchpad page turn: a sideways drag, wherever the press came down --
     // an app tile included. Once it has passed the slop the grid follows the
     // pointer, one page of travel per cell-column of drag. Swiping is off while
@@ -955,6 +975,10 @@ void Manager::onShellMotion(int x, int y) {
     }
     if (dragWidget >= 0) {
         updateWidgetDrag(x, y);
+        return;
+    }
+    if (desktopSelectArmed || desktopSelecting) {
+        updateDesktopSelectionDrag(x, y);
         return;
     }
     if (dragDesktopIcon >= 0) {
@@ -1341,6 +1365,12 @@ void Manager::onKeyPressWithText(uint32_t sym, unsigned mods, const std::string&
         }
         return;
     }
+    // Delete on a desktop selection asks before removing the selected folders
+    // and apps. The confirmation keeps this from being a one-key mistake.
+    if (!ccOpen && sym == XK_Delete && selectedDesktopDeleteCount() > 0) {
+        openConfirmDeleteSelected();
+        return;
+    }
     runShortcut(sym, mods);
 }
 
@@ -1466,9 +1496,19 @@ void Manager::applyContextAction(int index) {
                 beginDesktopRename(contextDesktop);
                 return;
             }
+        }
+        const bool desktopUnderPointer =
+            contextDesktop >= 0 && contextDesktop < int(desktopItems.size()) &&
+            (desktopItems[size_t(contextDesktop)].isDir ||
+             desktopItems[size_t(contextDesktop)].isDesktopEntry);
+        if (contextWidget < 0 && (desktopUnderPointer || selectedDesktopDeleteCount() > 0)) {
             if (index == row++) {
-                openConfirmDelete(desktopItems[size_t(contextDesktop)].path,
-                                  desktopItems[size_t(contextDesktop)].name);
+                if (selectedDesktopDeleteCount() > 1 || !desktopUnderPointer) {
+                    openConfirmDeleteSelected();
+                } else {
+                    const DesktopItem& item = desktopItems[size_t(contextDesktop)];
+                    openConfirmDelete(item.path, item.name, item.isDir);
+                }
                 return;
             }
         }
@@ -2047,7 +2087,10 @@ bool Manager::handleDesktopPress(int x, int y, Time time) {
     const int index = desktopItemAt(x, y);
     if (traceInput()) log("desktop press at (%d,%d) item=%d", x, y, index);
     if (index >= 0) {
-        selectedDesktopIcon = index;
+        selectedDesktopIcons.clear();
+        selectedDesktopIcons.push_back(index);
+        desktopSelectArmed = false;
+        desktopSelecting = false;
         hoverDesktopIcon = index;
         if (index < int(desktopItems.size())) {
             const Rect cell = desktopIconDraw.size() == desktopIconRects.size()
@@ -2070,11 +2113,59 @@ bool Manager::handleDesktopPress(int x, int y, Time time) {
         dirty = true;
         return true;
     }
-    if (selectedDesktopIcon >= 0) {
-        selectedDesktopIcon = -1;
+    if (!selectedDesktopIcons.empty()) {
+        selectedDesktopIcons.clear();
         dirty = true;
     }
+    // A press on bare wallpaper starts a rubber-band selection. Only folders
+    // and apps are selected; ordinary files are skipped.
+    if (y < screenH - metrics::taskbarH) {
+        desktopSelectArmed = true;
+        desktopSelecting = false;
+        desktopSelectStart = Point{x, y};
+        desktopSelectCur = Point{x, y};
+        hoverDesktopIcon = -1;
+        dirty = true;
+        return true;
+    }
     return false;
+}
+
+void Manager::updateDesktopSelectionDrag(int x, int y) {
+    if (!desktopSelectArmed) return;
+    desktopSelectCur = Point{x, y};
+    if (!desktopSelecting) {
+        const int dx = x - desktopSelectStart.x, dy = y - desktopSelectStart.y;
+        if (dx * dx + dy * dy < 25) return;  // 5px slop: a click stays a click
+        desktopSelecting = true;
+        desktopLongPressArmed = false;
+    }
+    const int bottom = screenH - metrics::taskbarH;
+    const int x0 = std::clamp(std::min(desktopSelectStart.x, x), 0, screenW);
+    const int x1 = std::clamp(std::max(desktopSelectStart.x, x), 0, screenW);
+    const int y0 = std::clamp(std::min(desktopSelectStart.y, y), 0, bottom);
+    const int y1 = std::clamp(std::max(desktopSelectStart.y, y), 0, bottom);
+    const Rect box{x0, y0, x1 - x0, y1 - y0};
+    const std::vector<Rect>& hit =
+        desktopIconDraw.size() == desktopIconRects.size() ? desktopIconDraw : desktopIconRects;
+    selectedDesktopIcons.clear();
+    for (size_t i = 0; i < desktopItems.size() && i < hit.size(); ++i) {
+        const DesktopItem& item = desktopItems[i];
+        if (!item.isDir && !item.isDesktopEntry) continue;
+        if (hit[i].intersects(box)) selectedDesktopIcons.push_back(int(i));
+    }
+    dirty = true;
+}
+
+void Manager::endDesktopSelectionDrag(int x, int y, unsigned button) {
+    (void)button;
+    if (!desktopSelectArmed && !desktopSelecting) return;
+    if (desktopSelecting) updateDesktopSelectionDrag(x, y);
+    desktopSelectArmed = false;
+    desktopSelecting = false;
+    desktopSelectCur = Point{x, y};
+    ungrabPointer();
+    dirty = true;
 }
 
 // The press has been held and the pointer has moved: past a few pixels it stops
@@ -2219,6 +2310,10 @@ void Manager::beginLaunchTileDrag(int slot, int x, int y) {
     if (slot < 0 || slot >= int(appRects.size())) return;
     launchDragTile = slot;
     launchDragFrom = slot;
+    const size_t bgi = startPageBase + size_t(slot);
+    launchDragApp = (bgi < appFiltered.size() && appFiltered[bgi] < apps.size())
+                        ? appFiltered[bgi]
+                        : -1;
     launchDragMoving = true;
     launchDragPressX = launchDragLastX = x;
     launchDragPressY = launchDragLastY = y;
@@ -2226,6 +2321,7 @@ void Manager::beginLaunchTileDrag(int slot, int x, int y) {
     launchDragGrabY = y - appRects[size_t(slot)].y;
     launchDragPosX = appRects[size_t(slot)].x;
     launchDragPosY = appRects[size_t(slot)].y;
+    launchDragOutside = false;
     launchDragVelX = launchDragVelY = 0.0;
     launchDragLastMs = nowMs();
     grabPointer();
@@ -2259,34 +2355,53 @@ void Manager::updateLaunchTileDrag(int x, int y) {
                          : 1;
     const int maxX = launchGridX + launchCols * launchCellW - launchCellW;
     const int maxY = launchGridTop + rows * launchCellH - launchCellH;
-    const int px = std::clamp(x - launchDragGrabX, launchGridX, maxX);
-    const int py = std::clamp(y - launchDragGrabY, launchGridTop, maxY);
+    const int gridRight = launchGridX + launchCols * launchCellW;
+    const int gridBottom = launchGridTop + rows * launchCellH;
+    const bool outside = x < launchGridX || x >= gridRight ||
+                         y < launchGridTop || y >= gridBottom;
+    launchDragOutside = outside;
+    // Carrying the tile past the grid is the intent to put the app on the
+    // taskbar or the desktop, so the Launchpad closes right away and the tile
+    // keeps following the pointer over the real desktop. Re-entering the grid
+    // does not reopen the launcher: the drag stays a free placement.
+    if (outside && startOpen) dismissLaunchpadForDrag();
+    const bool free = outside || !startOpen;
+    const int px = free
+                       ? std::clamp(x - launchDragGrabX, 0,
+                                    std::max(0, screenW - launchCellW))
+                       : std::clamp(x - launchDragGrabX, launchGridX, maxX);
+    const int py = free
+                       ? std::clamp(y - launchDragGrabY, 0,
+                                    std::max(0, screenH - launchCellH))
+                       : std::clamp(y - launchDragGrabY, launchGridTop, maxY);
     launchDragPosX = px;
     launchDragPosY = py;
 
-    // The slot the carried tile is over, in the appRects index space of this
-    // page (row-major, exactly as layoutStartMenu fills it).
-    const int col = std::clamp((px + launchCellW / 2 - launchGridX) / launchCellW, 0,
-                               launchCols - 1);
-    const int row = std::clamp((py + launchCellH / 2 - launchGridTop) / launchCellH, 0,
-                               rows - 1);
-    int target = row * launchCols + col;
-    if (target >= int(appRects.size())) target = int(appRects.size()) - 1;
-    if (target >= 0 && target != launchDragFrom) {
-        // Slide the carried app to the target slot, shifting the page between
-        // the two. launchpadOrder is rewritten from the whole filtered list, so
-        // the drag rearranges one settled sequence rather than a moving one.
-        // The slots are page-local, so lift them into appFiltered's global space.
-        const size_t f = startPageBase + size_t(launchDragFrom), t = startPageBase + size_t(target);
-        const int app = appFiltered[f];
-        appFiltered.erase(appFiltered.begin() + long(f));
-        appFiltered.insert(appFiltered.begin() + long(t), app);
-        launchpadOrder.clear();
-        launchpadOrder.reserve(appFiltered.size());
-        for (int ai : appFiltered) launchpadOrder.push_back(apps[size_t(ai)].exec);
-        layoutStartMenu();
-        launchDragFrom = target;
-        launchDragTile = target;
+    if (!outside && startOpen) {
+        // The slot the carried tile is over, in the appRects index space of this
+        // page (row-major, exactly as layoutStartMenu fills it).
+        const int col = std::clamp((px + launchCellW / 2 - launchGridX) / launchCellW, 0,
+                                   launchCols - 1);
+        const int row = std::clamp((py + launchCellH / 2 - launchGridTop) / launchCellH, 0,
+                                   rows - 1);
+        int target = row * launchCols + col;
+        if (target >= int(appRects.size())) target = int(appRects.size()) - 1;
+        if (target >= 0 && target != launchDragFrom) {
+            // Slide the carried app to the target slot, shifting the page between
+            // the two. launchpadOrder is rewritten from the whole filtered list, so
+            // the drag rearranges one settled sequence rather than a moving one.
+            // The slots are page-local, so lift them into appFiltered's global space.
+            const size_t f = startPageBase + size_t(launchDragFrom), t = startPageBase + size_t(target);
+            const int app = appFiltered[f];
+            appFiltered.erase(appFiltered.begin() + long(f));
+            appFiltered.insert(appFiltered.begin() + long(t), app);
+            launchpadOrder.clear();
+            launchpadOrder.reserve(appFiltered.size());
+            for (int ai : appFiltered) launchpadOrder.push_back(apps[size_t(ai)].exec);
+            layoutStartMenu();
+            launchDragFrom = target;
+            launchDragTile = target;
+        }
     }
     // Glue the carried tile to the pointer whether it changed slots or not --
     // the springs pin it here until the release lets it settle into its slot.
@@ -2309,10 +2424,88 @@ void Manager::updateLaunchTileDrag(int x, int y) {
 // spring reels it in with the same weighted overshoot the desktop icons settle
 // with. The arrangement is saved once, as it landed, so a crash right after the
 // gesture never loses it.
+// Closes the Launchpad while an app tile is being carried outside its grid. The
+// overlay state goes, the drag state stays, so the tile becomes a floating
+// ghost over the desktop and the release resolves the drop. The pointer stays
+// owned by the shell until the drop; only the keyboard capture is handed back.
+void Manager::dismissLaunchpadForDrag() {
+    if (!startOpen) return;
+    startOpen = false;
+    searchText.clear();
+    hoverApp = -1;
+    startHoverDot = -1;
+    startPage = 0;
+    launchPageOffset = 0.0;
+    launchSwipe = false;
+    launchPressArmed = false;
+    launchPressTile = -1;
+    launchTilePage = -1;
+    launchTileTotal = 0;
+    ungrabShellKeyboard();
+    dirty = true;
+}
+
 void Manager::endLaunchTileDrag(int x, int y) {
-    (void)x;
-    (void)y;
     const int slot = launchDragTile;
+    const int taskbarTop = screenH - metrics::taskbarH;
+    const int rows = launchCols > 0
+                         ? std::max(1, (int(appRects.size()) + launchCols - 1) / launchCols)
+                         : 1;
+    const bool outside = x < launchGridX ||
+                         x >= launchGridX + launchCols * launchCellW ||
+                         y < launchGridTop ||
+                         y >= launchGridTop + rows * launchCellH;
+    if (launchDragApp >= 0 && launchDragApp < int(apps.size())) {
+        const AppEntry app = apps[size_t(launchDragApp)];
+        // Dropping on the taskbar pins the app there. Dropping anywhere outside
+        // the app grid -- or anywhere above the taskbar once the launcher closed
+        // for the drag -- writes a launcher onto the desktop at the pointer.
+        // Both hand the pointer back and clear the tile, so nothing keeps
+        // following the mouse after the drop.
+        if (y >= taskbarTop && y < screenH) {
+            const bool alreadyPinned = isPinned(app);
+            // The box the ghost tile was released in: the accommodation flies
+            // from exactly here into the new taskbar button.
+            const int cellW = std::max(1, launchCellW);
+            const int icon0 = std::clamp(std::min(cellW - 32, screenH / 8),
+                                         metrics::kLaunchIconMin, metrics::kLaunchIcon);
+            const int icon = std::clamp(icon0 + int(std::lround(double(icon0) * 0.10)),
+                                        metrics::kLaunchIconMin, metrics::kLaunchIcon);
+            const Rect from{launchDragPosX + (cellW - icon) / 2, launchDragPosY, icon, icon};
+            pinApp(app);
+            saveLaunchpadOrder(launchpadOrder);
+            launchDragMoving = false;
+            launchDragTile = -1;
+            launchDragFrom = -1;
+            launchDragApp = -1;
+            launchDragOutside = false;
+            closeOverlays();
+            if (!alreadyPinned) beginPinFly(app, from);
+            ungrabPointer();
+            dirty = true;
+            return;
+        }
+        if ((outside || !startOpen) && y < taskbarTop) {
+            const std::string path = createDesktopLauncher(app);
+            if (!path.empty()) {
+                desktopIconPlacement[path] = Point{
+                    std::clamp(x - 24, 0, std::max(0, screenW - 48)),
+                    std::clamp(y - 24, 0, std::max(0, taskbarTop - 48))};
+                refreshDesktop(path);
+                saveDesktopLayout();
+            }
+            saveLaunchpadOrder(launchpadOrder);
+            launchDragMoving = false;
+            launchDragTile = -1;
+            launchDragFrom = -1;
+            launchDragApp = -1;
+            launchDragOutside = false;
+            closeOverlays();
+            ungrabPointer();
+            dirty = true;
+            return;
+        }
+    }
     constexpr double kMaxThrow = 1200.0;  // px/s ceiling on the flick
     if (slot >= 0 && size_t(slot) < launchTilePos.size()) {
         const double vx = std::clamp(launchDragVelX, -kMaxThrow, kMaxThrow);
@@ -2325,6 +2518,8 @@ void Manager::endLaunchTileDrag(int x, int y) {
     launchDragMoving = false;
     launchDragTile = -1;
     launchDragFrom = -1;
+    launchDragApp = -1;
+    launchDragOutside = false;
     // The Launchpad keeps the pointer grab openStartMenu took for as long as it
     // is up, so the drop must not hand it back: releasing it here would let the
     // next click leak through to a window sitting under the blurred field.

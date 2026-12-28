@@ -54,6 +54,7 @@ struct WindowSprite {
     bool glass = false;
     float opacity = 1.0f;
     float shadowScale = 1.0f;  // client-side decorated windows get a lighter drop shadow
+    float borderScale = 1.0f;  // 0 = the client draws its own frame, so no shell hairline
     float attention = 0.0f;    // 0..1 flash for _NET_WM_STATE_DEMANDS_ATTENTION
     // Caption button state, in layout order from the right edge. The hovers are
     // 0..1 amounts (the shader mixes by them), so a hover can fade in and out.
